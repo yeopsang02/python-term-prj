@@ -1,0 +1,41 @@
+# Python bytecode and caches
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+.coverage.*
+htmlcov/
+
+# Project environments
+.venv/
+venv/
+env/
+
+# Secrets and local configuration
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+.vscode/
+.idea/
+
+# Generated packages and logs
+build/
+dist/
+*.egg-info/
+*.log
+
+# Camera recordings, private results and downloaded pose models
+recordings/
+data/recordings/
+data/results/
+assets/models/*.task
+
+# OS temporary files
+.DS_Store
+Thumbs.db
+Desktop.ini
+~$*
