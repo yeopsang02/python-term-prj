@@ -2,7 +2,7 @@
 
 웹캠으로 인식한 복싱 동작을 이용해 가상의 AI 복서와 대결하는 Python 텀 프로젝트입니다.
 
-GitHub 저장소: [yeopsang02/shadow-fighter](https://github.com/yeopsang02/shadow-fighter) (비공개)
+GitHub 저장소: [yeopsang02/python-term-prj](https://github.com/yeopsang02/python-term-prj) (비공개)
 
 ## 현재 단계
 
