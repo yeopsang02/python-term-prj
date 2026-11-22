@@ -1,0 +1,5 @@
+# Python 3.12, Windows x64. OpenCV variants must not be installed together.
+mediapipe==1.2.3
+pygame==2.6.1
+numpy==2.5.5
+opencv-contrib-python==5.1.0.95

@@ -6,9 +6,35 @@ GitHub 저장소: [yeopsang02/python-term-prj](https://github.com/yeopsang02/pyt
 
 ## 현재 단계
 
-- GitHub와 Windows 로컬 개발을 위한 초기 설정 파일을 관리합니다.
-- 게임 설계는 검토 단계이며, 게임 소스 코드는 아직 없습니다.
-- 패키지 설치, 모델 실행, 웹캠 성능 검증은 아직 진행하지 않았습니다.
+- Python 3.12 가상환경과 패키지 설치를 확인했습니다.
+- 웹캠 영상과 MediaPipe 관절 추적을 Pygame 창에 표시하는 점검 프로그램을 추가했습니다.
+- 실제 카메라 실행과 재시작, 모델 추론, 오류 처리 테스트 7개를 통과했습니다.
+- 펀치 분류와 전투 시스템은 다음 단계에서 구현합니다.
+
+## 실행 점검
+
+바탕화면의 `python-term-prj` 폴더에서 다음 명령으로 실행합니다.
+
+```powershell
+.\.venv\Scripts\python.exe .\check_setup.py
+```
+
+`ESC` 또는 창 닫기로 종료하고, `M`으로 거울 보기를 전환합니다. 머리와 양팔을 화면에 보여주세요. 화면 오른쪽에서 처리 속도와 추적 상태를 확인할 수 있습니다.
+
+- [실행 방법과 코드 구조](docs/SETUP_CHECK.md)
+- [검증 결과와 남은 작업](docs/VALIDATION.md)
+- 직접 의존성: `requirements.txt`
+- 설치된 전체 버전: `requirements-lock.txt` (동일한 Windows/Python 환경 재현용)
+
+새 컴퓨터에서는 Python 3.12로 `.venv`를 만든 뒤 다음 명령을 실행합니다.
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install -r requirements-lock.txt
+.\.venv\Scripts\python.exe .\check_setup.py --download-model
+.\.venv\Scripts\python.exe .\check_setup.py --self-test
+```
+
+모델 파일과 `.venv`는 Git에 포함하지 않습니다. 이 프로그램은 촬영 영상과 관절 좌표를 파일로 저장하지 않습니다.
 
 ## 개발 방식
 
@@ -38,18 +64,18 @@ git push
 
 `commit`은 내 PC에 변경 이력을 저장하고, `push`는 그 이력을 GitHub에 전송합니다. 다른 컴퓨터에서 같은 저장소를 수정했다면 작업 전에 `git pull --ff-only`로 반영합니다.
 
-## 개발 환경 초안
+## 검증한 개발 환경
 
-| 역할 | 후보 기술 |
+| 역할 | 확인한 기술 |
 | --- | --- |
-| 언어 | Python 3.12 64비트 |
-| 영상 입력 | OpenCV |
-| 관절 추정 | MediaPipe Tasks / Pose Landmarker |
-| 수치 계산 | NumPy |
-| 화면과 게임 루프 | Pygame |
+| 언어 | Python 3.12.10 64비트 |
+| 영상 입력 | opencv-contrib-python 5.1.0.95 |
+| 관절 추정 | MediaPipe 1.2.3 / Pose Landmarker Lite v1 |
+| 수치 계산 | NumPy 2.5.5 |
+| 화면과 게임 루프 | Pygame 2.6.1 |
 | 경기 결과 저장 | JSON 또는 CSV |
 
-Python 버전과 패키지의 최종 조합은 최소 실행 검증 후 확정합니다. 검증된 버전 목록과 설치 명령은 그때 추가합니다. 기존 전역 Python 환경에 패키지를 일괄 설치하지 않습니다.
+현재 조합에서 패키지 불러오기, 모델 추론, 실제 웹캠 표시를 확인했습니다. 패키지는 프로젝트의 `.venv`에 설치합니다. OpenCV 계열 패키지는 `opencv-contrib-python` 한 종류를 사용합니다.
 
 ## MVP 목표
 
