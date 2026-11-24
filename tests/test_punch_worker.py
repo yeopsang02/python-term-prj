@@ -94,10 +94,11 @@ class WorkerTests(unittest.TestCase):
                 messages.append(worker.event_queue.get_nowait())
             except queue.Empty:
                 break
-        self.assertEqual([m for m in messages if m[0] != "guard"], [("reset", None), ("punch", first), ("punch", second)])
-        guards = [sample for kind, sample in messages if kind == "guard"]
-        self.assertEqual(len(guards), 2)
-        self.assertLess(guards[0].timestamp, guards[1].timestamp)
+        self.assertEqual([m for m in messages if m[0] != "defense"], [("reset", None), ("punch", first), ("punch", second)])
+        samples = [sample for kind, sample in messages if kind == "defense"]
+        self.assertEqual(len(samples), 2)
+        self.assertLess(samples[0].timestamp, samples[1].timestamp)
+        self.assertEqual(samples[-1], worker.snapshot()[0].defense)
 
 
 if __name__ == "__main__":

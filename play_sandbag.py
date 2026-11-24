@@ -14,9 +14,8 @@ import time
 import check_punches as tracking
 from sandbag_session import KeyboardInput, SandbagSession
 from dodge_detector import DodgeDetector
-from dodge_practice import DodgePractice
 from guard_detector import GuardStatus
-from defense_practice import DefensePractice
+from defense_practice import DefensePractice, defense_sample
 
 pygame, base = tracking.pygame, tracking.base
 BG, PANEL, INK = (12, 18, 29), (22, 32, 48), (235, 241, 249)
@@ -74,56 +73,39 @@ def card(screen, rect, title, value, fonts, color=INK):
     base.text(screen, fonts[0], str(value), (rect.x + 16, rect.y + 32), color)
 
 
-def draw_practice_cue(screen, now, fonts, dodge, practice):
-    cue_rect = pygame.Rect(44, 174, 610, 51)
-    pygame.draw.rect(screen, BG, cue_rect, border_radius=9)
-    if practice.phase == "CUE":
-        cue = (("왼쪽으로 숙였다 올라오기" if practice.side == "left" else "오른쪽으로 숙였다 올라오기")
-               if practice.kind == "duck" else
-               "위빙: 왼쪽 → 아래 → 오른쪽" if practice.side == "right" else "위빙: 오른쪽 → 아래 → 왼쪽")
-        base.text(screen, fonts[0], cue, (62, 180), CYAN)
-        remaining = max(0, (practice.deadline - now) / practice.response_seconds)
-        pygame.draw.rect(screen, CYAN, (46, 221, int(606 * min(1, remaining)), 3))
-    elif practice.phase == "RESULT":
-        base.text(screen, fonts[0], practice.last_message, (62, 180), CYAN if practice.last_message in ("DUCK!", "WEAVE!") else PINK)
-    else:
-        message = ("가드에서 머리를 잠시 멈춰 보정하세요" if dodge.state == "CALIBRATING" else
-                   "숙임 중: 올라오면 더킹·위빙을 구분합니다" if dodge.state == "LOW" else
-                   "머리를 올려 다음 동작을 준비하세요" if dodge.state != "READY" else
-                   "더킹: 좌우 숙임 / 위빙: 아래를 지나 반대쪽 상승")
-        base.text(screen, fonts[2], message, (61, 189), MUTED)
-
-
-def draw_defense_cue(screen, now, fonts, guard, defense):
+def draw_defense_cue(screen, now, fonts, guard, defense, started, ready):
     pygame.draw.rect(screen, BG, (44, 174, 610, 51), border_radius=9)
     color = CYAN
-    if defense.phase == "OVER":
-        message, color = "체력 0 · R 키로 방어 연습 재시작", PINK
+    if not started:
+        message = "SPACE: 시작 · 가드하거나 숙여서 피하세요" if ready else "가드에서 머리 보정 후 1·2키로 양손 보정"
+    elif defense.phase == "OVER":
+        message, color = "체력 0 · R 키로 재시작", PINK
     elif defense.phase == "WINDUP":
-        message, color = "상대 공격! 가드를 올려 막으세요", PINK
+        message, color = "상대 공격! 가드하거나 숙여서 피하세요", PINK
     elif defense.phase == "RESULT" and defense.last_result:
-        message = "BLOCKED!  피해 0" if defense.last_result.blocked else "HIT!  피해 10"
-        color = CYAN if defense.last_result.blocked else PINK
+        message = ("DODGED!  피해 0" if defense.last_result.evaded else
+                   "BLOCKED!  피해 0" if defense.last_result.blocked else "HIT!  피해 10")
+        color = CYAN if defense.last_result.damage == 0 else PINK
     elif not guard.tracked:
         message = "머리와 양쪽 어깨를 화면에 보여주세요"
     elif not defense.armed:
-        message = "양손을 얼굴 옆으로 올리면 방어 연습 시작"
+        message = "SPACE로 시작하세요"
     else:
-        message = "가드를 유지하며 다음 공격을 기다리세요"
+        message = "다음 공격을 가드 또는 회피로 대응하세요"
     base.text(screen, fonts[1], message, (61, 186), color)
     if defense.phase == "WINDUP":
         progress = max(0, min(1, 1 - (defense.impact_at - now) / defense.windup))
         pygame.draw.rect(screen, PINK, (46, 221, round(606 * progress), 3))
 
 
-def draw_stage(screen, animation, now, fonts, demo, dodge, practice, guard, defense):
+def draw_stage(screen, animation, now, fonts, demo, dodge, guard, defense, started, ready):
     stage = pygame.Rect(24, 120, 650, 508)
     pygame.draw.rect(screen, PANEL, stage, border_radius=18)
     for offset in range(0, 650, 50):
         pygame.draw.line(screen, (26, 38, 55), (24 + offset, 220), (24 + offset, 600))
     for y in range(220, 610, 50):
         pygame.draw.line(screen, (26, 38, 55), (24, y), (674, y))
-    base.text(screen, fonts[1], "GUARD TRAINING" if defense.enabled else "DODGE TRAINING", (44, 139), INK)
+    base.text(screen, fonts[1], "ATTACK & DEFENSE", (44, 139), INK)
     base.text(screen, fonts[2], "키보드 데모" if demo else "오른손 JAB / 왼손 CROSS", (445, 143), CYAN)
     pygame.draw.ellipse(screen, (10, 17, 28), (174, 543, 340, 45))
     pygame.draw.ellipse(screen, (45, 64, 83), (184, 548, 320, 30), width=1)
@@ -153,7 +135,7 @@ def draw_stage(screen, animation, now, fonts, demo, dodge, practice, guard, defe
         base.text(screen, fonts[3], label, (54, 260 - int(age * 16)), SIDE_COLORS[animation.side])
     if dodge.last_event and 0 <= now - dodge.last_event.timestamp < .8:
         base.text(screen, fonts[0], "DUCK!" if dodge.last_event.kind == "duck" else "WEAVE!", (475, 260), CYAN)
-    if defense.enabled and defense.phase == "WINDUP":
+    if defense.phase == "WINDUP":
         progress = max(0, min(1, 1 - (defense.impact_at - now) / defense.windup))
         radius = round(26 + 56 * progress)
         x, y = 344 + round(55 * (1 - progress)), 300 + round(90 * progress)
@@ -163,15 +145,13 @@ def draw_stage(screen, animation, now, fonts, demo, dodge, practice, guard, defe
         pygame.draw.rect(screen, (41, 47, 65), (x - radius // 2, y + radius // 2, radius, 22), border_radius=5)
     pygame.draw.rect(screen, BG, (44, 556, 610, 27), border_radius=6)
     pygame.draw.rect(screen, CYAN, (46, 558, round(606 * defense.hp / 100), 23), border_radius=5)
-    base.text(screen, fonts[2], f"HP {defense.hp} / 100    막기 {defense.blocks}    피격 {defense.hits}", (58, 560), BG if defense.hp > 50 else INK)
+    base.text(screen, fonts[2], f"HP {defense.hp} / 100   회피 {defense.evades}   막기 {defense.blocks}   피격 {defense.hits}", (58, 560), BG if defense.hp > 50 else INK)
     status = "GUARD ON" if guard.active else "GUARD OPEN" if guard.tracked else "TRACKING WAIT"
     base.text(screen, fonts[2], status, (44, 598), CYAN if guard.active else PINK)
-    base.text(screen, fonts[2], "가드 연습: 가드하면 피해 0 / 풀면 피해 10" if defense.enabled else
-              "회피 연습: 더킹·위빙의 종류와 방향을 맞추세요", (225, 598), MUTED)
-    if defense.enabled:
-        draw_defense_cue(screen, now, fonts, guard, defense)
-    else:
-        draw_practice_cue(screen, now, fonts, dodge, practice)
+    evading = defense_sample(guard, dodge).evading
+    base.text(screen, fonts[2], "회피 중" if evading else "회피 대기", (210, 598), CYAN if evading else MUTED)
+    base.text(screen, fonts[2], "공격 도착 순간: 회피 → 가드 → 피격", (325, 598), MUTED)
+    draw_defense_cue(screen, now, fonts, guard, defense, started, ready)
 
 
 def draw_dodge_status(screen, dodge, fonts):
@@ -252,22 +232,22 @@ class CameraPreview:
                 base.wrapped_text(screen, fonts[1], "양쪽 어깨와 주먹이 화면에 들어오게 서세요.", 718, 213, 335, MUTED)
 
 
-def render(screen, session, animation, now, fonts, arms, preview, frame, mirror, fresh, demo, notice, dodge, practice, guard, defense):
+def render(screen, session, animation, now, fonts, arms, preview, frame, mirror, fresh, demo, notice, dodge, guard, defense, started, ready):
     screen.fill(BG)
     base.text(screen, fonts[0], "SHADOW FIGHTER", (24, 23), INK)
-    base.text(screen, fonts[2], "가드 + 더킹·위빙 · SOUTHPAW", (26, 63), CYAN)
+    base.text(screen, fonts[2], "통합 공격·방어 · SOUTHPAW", (26, 63), CYAN)
     card(screen, pygame.Rect(430, 18, 194, 80), "TOTAL HITS", f"{session.total:03d}", fonts)
     card(screen, pygame.Rect(636, 18, 214, 80), "오른손 · JAB", session.hits["right"], fonts, PINK)
     card(screen, pygame.Rect(862, 18, 214, 80), "왼손 · CROSS", session.hits["left"], fonts, CYAN)
-    draw_stage(screen, animation, now, fonts, demo, dodge, practice, guard, defense)
+    draw_stage(screen, animation, now, fonts, demo, dodge, guard, defense, started, ready)
     preview.draw(screen, frame, mirror, fresh, fonts, demo)
     draw_status(screen, "right", arms["right"], 348, fonts)
     draw_status(screen, "left", arms["left"], 451, fonts)
     draw_dodge_status(screen, dodge, fonts)
-    base.text(screen, fonts[2], f"회피 연습 성공 {practice.successes} / 놓침 {practice.misses}", (353, 675), MUTED)
+    base.text(screen, fonts[2], "SPACE: 시작  |  R: 재시작", (365, 675), MUTED)
     if notice:
         base.wrapped_text(screen, fonts[2], notice, 710, 292, 350, PINK)
-    controls = "G: 가드  J/F: 펀치  A/D: 더킹  Q/E: 위빙  T: 가드/회피 연습  R: 재시작" if demo else "1/2: 양손 보정  B: 머리 재보정  C: 초기화  M: 거울  T: 가드/회피 연습  R: 체력 초기화"
+    controls = "G: 가드  J/F: 펀치  A/D: 더킹  Q/E: 위빙" if demo else "1/2: 양손 보정  B: 머리 재보정  C: 전체 초기화  M: 거울 보기"
     base.text(screen, fonts[2], controls, (26, 650), INK)
     base.text(screen, fonts[2], "ESC: 종료  |  촬영 영상 저장 없음", (26, 675), MUTED)
 
@@ -288,9 +268,11 @@ def run(args):
     keyboard = KeyboardInput(started) if demo else None
     session, animation, preview = SandbagSession(), BagAnimation(), CameraPreview()
     empty_dodge = DodgeDetector().snapshot()
-    practice = DodgePractice()
     defense = DefensePractice()
     guard = GuardStatus(started, False)
+    combat_started = bool(args.self_test)
+    if combat_started:
+        defense.start(started)
     mirror, awaiting_reset, running = not args.no_mirror, False, True
     sound = make_sound(args.mute or args.self_test)
     try:
@@ -301,24 +283,23 @@ def run(args):
         while running:
             dt = min(clock.tick(60) / 1000, .05)
             now = time.perf_counter()
+            start_requested = False
             for event in pygame.event.get():
                 if event.type == pygame.QUIT or event.type == pygame.KEYDOWN and event.key == pygame.K_ESCAPE:
                     running = False
                 elif event.type == pygame.KEYDOWN:
                     if event.key == pygame.K_m:
                         mirror = not mirror
-                    elif event.key == pygame.K_t:
-                        defense.toggle()
-                        practice = DodgePractice()
+                    elif event.key == pygame.K_SPACE:
+                        start_requested = True
                     elif worker and event.key == pygame.K_c:
                         worker.reset_event.set()
                         awaiting_reset = True
                         session, animation = SandbagSession(), BagAnimation()
-                        practice = DodgePractice()
                         defense = DefensePractice()
+                        combat_started = False
                     elif worker and event.key == pygame.K_b:
                         worker.dodge_reset_event.set()
-                        practice = DodgePractice()
                     elif worker and event.key in (pygame.K_1, pygame.K_KP1):
                         worker.reference_requests.put("left")
                     elif worker and event.key in (pygame.K_2, pygame.K_KP2):
@@ -326,12 +307,12 @@ def run(args):
                     elif demo and event.key == pygame.K_r:
                         keyboard = KeyboardInput(now)
                         session, animation = SandbagSession(), BagAnimation()
-                        practice = DodgePractice()
                         defense = DefensePractice()
+                        combat_started = False
                     elif worker and event.key == pygame.K_r:
-                        enabled = defense.enabled
                         defense = DefensePractice()
-                        defense.enabled = enabled
+                        session, animation = SandbagSession(), BagAnimation()
+                        combat_started = False
             frame, notice, fresh, events, dodge_events = None, "", True, [], []
             if worker:
                 frame, error = worker.snapshot()
@@ -345,13 +326,13 @@ def run(args):
                         events.clear()
                         dodge_events.clear()
                         session, animation = SandbagSession(), BagAnimation()
-                        practice = DodgePractice()
                         defense = DefensePractice()
+                        combat_started = False
                         awaiting_reset = False
                     elif kind == "dodge_reset":
                         dodge_events.clear()
-                        practice = DodgePractice()
-                    elif kind == "guard" and not awaiting_reset:
+                        defense.cancel()
+                    elif kind == "defense" and not awaiting_reset:
                         defense.observe(payload)
                     elif kind == "dodge" and not awaiting_reset and fresh and now - payload.timestamp <= .5:
                         dodge_events.append(payload)
@@ -375,35 +356,38 @@ def run(args):
                     keys = {"right": held[pygame.K_j], "left": held[pygame.K_f]}
                 events = keyboard.update(now, dt, keys)
                 arms = keyboard.detector.snapshot()
-                dodge_keys = ({"left": 1.25 <= elapsed < 1.6, "right": 2 <= elapsed < 2.35,
-                               "weave_left": 3.05 <= elapsed < 3.15, "weave_right": 5.05 <= elapsed < 5.15}
+                dodge_keys = ({"left": 1.25 <= elapsed < 1.6 or 8.45 <= elapsed < 9.2, "right": 2 <= elapsed < 2.35,
+                               "weave_left": 5.05 <= elapsed < 5.15, "weave_right": 10.05 <= elapsed < 10.15}
                               if args.self_test else {"left": held[pygame.K_a], "right": held[pygame.K_d],
                                                      "weave_left": held[pygame.K_q], "weave_right": held[pygame.K_e]})
                 dodge_events = keyboard.update_dodge(now, dt, dodge_keys)
                 dodge = keyboard.dodge_detector.snapshot()
                 guarding = (elapsed < 5 if args.self_test else held[pygame.K_g]) and not any(p > .2 for p in keyboard.progress.values())
                 guard = GuardStatus(now, True, bool(guarding), bool(guarding))
-                defense.observe(guard)
+                defense.observe(defense_sample(guard, dodge))
+            ready = (fresh and guard.tracked and dodge.tracked and dodge.calibration >= 1
+                     and all(arm.reference_ready for arm in arms.values()) and not awaiting_reset)
+            if start_requested and not combat_started and ready:
+                defense.start(now)
+                combat_started = True
             for event in events:
-                if session.consume(event):
+                if combat_started and defense.hp > 0 and session.consume(event):
                     animation.hit(event.side, now)
                     if sound:
                         sound.play()
                     print(json.dumps({"hit": tracking.PUNCH_TYPES[event.side], "cycle": event.cycle,
                                       "total": session.total}), flush=True)
             for event in dodge_events:
-                success = practice.accept(event)
                 print(json.dumps({"dodge": event.side, "kind": event.kind, "start_side": event.start_side,
-                                  "cycle": event.cycle, "practice_success": success}), flush=True)
-            practice.update(now, not defense.enabled and fresh and dodge.tracked and not awaiting_reset, dodge.state == "READY")
-            result = defense.update(now)
+                                  "cycle": event.cycle}), flush=True)
+            result = defense.update(now) if combat_started else None
             if result:
-                print(json.dumps({"defense": "blocked" if result.blocked else "hit", "attack": result.attack,
+                print(json.dumps({"defense": result.outcome, "attack": result.attack,
                                   "damage": result.damage, "hp": result.hp}), flush=True)
             animation.update(dt)
-            render(screen, session, animation, now, fonts, arms, preview, frame, mirror, fresh, demo, notice, dodge, practice, guard, defense)
+            render(screen, session, animation, now, fonts, arms, preview, frame, mirror, fresh, demo, notice, dodge, guard, defense, combat_started, ready)
             pygame.display.flip()
-            if args.self_test and now - started >= 10.5 or args.duration and now - started >= args.duration:
+            if args.self_test and now - started >= 15 or args.duration and now - started >= args.duration:
                 running = False
     finally:
         if worker:
@@ -414,14 +398,13 @@ def run(args):
     summary = {"mode": "keyboard" if demo else "camera", "hits": session.hits, "returns": session.returns,
                "total": session.total, "dodges": dodge.counts,
                "motions": dodge.motions,
-               "defense": {"hp": defense.hp, "blocks": defense.blocks, "hits": defense.hits},
-               "practice": {"successes": practice.successes, "misses": practice.misses}}
+               "defense": {"hp": defense.hp, "blocks": defense.blocks, "evades": defense.evades, "hits": defense.hits}}
     if worker:
         summary["camera"] = worker.summary()
     print(json.dumps(summary), flush=True)
     if args.self_test and (session.hits != {"left": 1, "right": 1} or session.returns != {"left": 1, "right": 1}
-                          or dodge.motions != {"duck_left": 1, "duck_right": 1, "weave_left_to_right": 1, "weave_right_to_left": 1}
-                          or (defense.hp, defense.blocks, defense.hits) != (90, 1, 1)):
+                          or dodge.motions != {"duck_left": 2, "duck_right": 1, "weave_left_to_right": 1, "weave_right_to_left": 1}
+                          or (defense.hp, defense.blocks, defense.evades, defense.hits) != (90, 1, 1, 1)):
         raise RuntimeError("키보드 전체 흐름 검사 실패")
     return 1 if worker and (worker.error or worker.is_alive()) else 0
 

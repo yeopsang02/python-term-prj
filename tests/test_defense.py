@@ -67,16 +67,19 @@ class DefenseTimingTests(unittest.TestCase):
         return self.game.update(timestamp)
 
     def windup(self):
+        self.game.start(0)
         self.at(0, True)
         self.at(3, True)
         self.assertEqual((self.game.phase, self.game.impact_at), ("WINDUP", 4))
 
-    def test_first_guard_starts_training(self):
+    def test_guard_alone_does_not_start_before_explicit_start(self):
         self.at(0, False)
         self.at(10, False)
         self.assertFalse(self.game.armed)
         self.assertEqual(self.game.hp, 100)
         self.at(11, True)
+        self.assertFalse(self.game.armed)
+        self.game.start(11)
         self.assertTrue(self.game.armed)
 
     def test_guard_at_impact_blocks_all_damage(self):

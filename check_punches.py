@@ -21,6 +21,7 @@ from punch_detector import BilateralPunchDetector, PunchConfig
 from punch_features import extract_observations
 from dodge_detector import DodgeDetector, head_observation
 from guard_detector import GuardStatus, guard_status
+from defense_practice import DefenseSample, defense_sample
 
 cv2, mp, np, pygame = base.cv2, base.mp, base.np, base.pygame
 vision = base.vision
@@ -90,6 +91,7 @@ class ExperimentFrame:
     sequence: int
     dodge: object = None
     guard: GuardStatus | None = None
+    defense: DefenseSample | None = None
 
 
 class PunchWorker(threading.Thread):
@@ -200,7 +202,7 @@ class PunchWorker(threading.Thread):
                                           "punch": PUNCH_TYPES[event.side],
                                           "elapsed": round(event.timestamp - started, 3)}), flush=True)
                     if self.publish_events:
-                        self.event_queue.put(("guard", guard))
+                        self.event_queue.put(("defense", defense_sample(guard, self.dodge_detector.snapshot())))
                     if self.args.diagnostics and captured - last_diagnostic >= 1:
                         last_diagnostic = captured
                         print(json.dumps({"diagnostic": {side: {
@@ -222,7 +224,8 @@ class PunchWorker(threading.Thread):
                     with self.lock:
                         self.latest = ExperimentFrame(rgb, pose, hands, arms, captured,
                                                       (inference_end - inference_start) * 1000, fps, self.frames,
-                                                      self.dodge_detector.snapshot(), guard)
+                                                      self.dodge_detector.snapshot(), guard,
+                                                      defense_sample(guard, self.dodge_detector.snapshot()))
         except Exception as error:
             with self.lock:
                 self.error = str(error)

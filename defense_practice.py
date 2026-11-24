@@ -1,8 +1,27 @@
-"""공격 도착 순간의 가드만으로 방어/피해를 결정한다. 패링 판정은 없다."""
+"""공격 도착 순간의 동일 프레임에서 회피→가드→피격을 한 번만 판정한다."""
 
 from collections import deque
 from dataclasses import dataclass
 import math
+
+
+@dataclass(frozen=True)
+class DefenseSample:
+    timestamp: float
+    tracked: bool
+    guarding: bool
+    evading: bool = False
+
+    @property
+    def active(self):
+        return self.guarding
+
+
+def defense_sample(guard, dodge):
+    """동작 완료 이벤트 대신 같은 촬영 시점의 현재 방어 상태를 묶는다."""
+    tracked = guard.tracked and dodge.tracked and dodge.calibration >= 1
+    evading = tracked and dodge.state == "LOW" and dodge.active
+    return DefenseSample(guard.timestamp, tracked, tracked and guard.active, evading)
 
 
 @dataclass(frozen=True)
@@ -12,6 +31,11 @@ class DefenseResult:
     blocked: bool
     damage: int
     hp: int
+    evaded: bool = False
+
+    @property
+    def outcome(self):
+        return "dodged" if self.evaded else "blocked" if self.blocked else "hit"
 
 
 class DefensePractice:
@@ -25,6 +49,7 @@ class DefensePractice:
         self.armed = False
         self.hp = 100
         self.blocks = self.hits = self.attack = 0
+        self.evades = 0
         self.phase = "WAIT"
         self.next_at = self.impact_at = self.result_until = None
         self.samples = deque(maxlen=180)
@@ -48,6 +73,11 @@ class DefensePractice:
         self.enabled = not self.enabled
         self.cancel()
 
+    def start(self, now):
+        if not self.armed and self.hp > 0:
+            self.armed = True
+            self.next_at = now + self.cooldown
+
     def update(self, now):
         if not math.isfinite(now):
             raise ValueError("timestamp must be finite")
@@ -59,9 +89,7 @@ class DefensePractice:
             self.phase = "OVER"
             return None
         if not self.armed:
-            if not latest.active:
-                return None
-            self.armed = True
+            return None
         if self.phase == "WAIT":
             if self.next_at is None:
                 self.next_at = now + self.cooldown
@@ -70,7 +98,7 @@ class DefensePractice:
                 self.attack += 1
         elif self.phase == "WINDUP" and now >= self.impact_at:
             # 공격 시점 뒤의 프레임은 처리 완료를 확인하는 용도다.
-            # 가드 여부에는 공격 시점까지 촬영된 마지막 프레임만 사용한다.
+            # 가드·회피 모두 공격 시점까지 촬영된 마지막 프레임만 사용한다.
             if latest.timestamp < self.impact_at:
                 if now - self.impact_at > self.result_wait:
                     self.cancel()
@@ -79,12 +107,14 @@ class DefensePractice:
             if sample is None or not sample.tracked or self.impact_at - sample.timestamp > self.history_age:
                 self.cancel()
                 return None
-            blocked = sample.active
-            damage = 0 if blocked else 10
+            evaded = bool(getattr(sample, "evading", False))
+            blocked = sample.active and not evaded
+            damage = 0 if evaded or blocked else 10
             self.hp = max(0, self.hp - damage)
             self.blocks += int(blocked)
-            self.hits += int(not blocked)
-            self.last_result = DefenseResult(self.attack, self.impact_at, blocked, damage, self.hp)
+            self.evades += int(evaded)
+            self.hits += int(damage > 0)
+            self.last_result = DefenseResult(self.attack, self.impact_at, blocked, damage, self.hp, evaded)
             self.phase = "RESULT" if self.hp else "OVER"
             self.result_until = now + .8
             return self.last_result
