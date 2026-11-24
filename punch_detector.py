@@ -339,7 +339,10 @@ class ArmPunchDetector:
                 self.return_since = now if self.return_since is None else self.return_since
                 if now - self.return_since >= self.config.return_hold_seconds:
                     self.completed += 1
-                    self.state, self.last_event = "WAIT_GUARD", "회수 완료"
+                    # 가드 복귀를 이미 연속 확인했다. 주먹도 유효하면 추가 가드
+                    # 대기 없이 다음 뻗기를 받는다. 추적 복구·미확인 주먹은 별도 대기한다.
+                    self.state = "READY" if fist_recent else "WAIT_GUARD"
+                    self.last_event = "회수 완료"
                     self.started = self.return_since = None
                     self.guard_since = now
                     return (PunchEvent(self.side, "returned", now, self.cycle),)
