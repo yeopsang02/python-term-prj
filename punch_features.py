@@ -40,6 +40,7 @@ class HandInfo:
     fist_score: float
     scale: float
     open_hand: bool
+    extent: float = 0.0
 
 
 def associate_hands(pose, result, width, height):
@@ -72,18 +73,23 @@ def associate_hands(pose, result, width, height):
         fist = max((c.score for c in categories if c.category_name == "Closed_Fist"), default=0.0)
         open_hand = any(c.category_name == "Open_Palm" and c.score >= 0.7 for c in categories)
         scale = distance(pixel(hand[5]), pixel(hand[17])) / shoulder_width
+        visible = [pixel(p) for p in hand if math.isfinite(p.x) and math.isfinite(p.y) and 0 <= p.x <= 1 and 0 <= p.y <= 1]
+        extent = 0.0
+        if len(visible) >= 16:
+            extent = math.hypot(max(p[0] for p in visible) - min(p[0] for p in visible),
+                                max(p[1] for p in visible) - min(p[1] for p in visible)) / shoulder_width
         associated[side] = HandInfo(tuple(hand), top.category_name if top else "None",
-                                    top.score if top else 0.0, fist, scale, open_hand)
+                                    top.score if top else 0.0, fist, scale, open_hand, extent)
     return associated
 
 
 def extract_observations(pose_result, gesture_result, width, height):
     observations = {"left": None, "right": None}
-    if not pose_result.pose_landmarks or not pose_result.pose_world_landmarks:
+    if not pose_result.pose_landmarks:
         return observations, {}, ()
     pose = tuple(pose_result.pose_landmarks[0])
-    world = pose_result.pose_world_landmarks[0]
-    if len(pose) < 25 or len(world) < 25:
+    world = pose_result.pose_world_landmarks[0] if pose_result.pose_world_landmarks else ()
+    if len(pose) < 25:
         return observations, {}, ()
     hands = associate_hands(pose, gesture_result, width, height)
     pixel = lambda point: (point.x * width, point.y * height)
@@ -91,30 +97,37 @@ def extract_observations(pose_result, gesture_result, width, height):
     if shoulder_width < 20:
         return observations, hands, pose
     for side, indices in ARM_IDS.items():
+        hand = hands.get(side)
         # 손 모델이 같은 손목을 확인한 경우에만 팔꿈치·손목의 낮은 신뢰도를 허용한다.
         minimum = 0.25 if side in hands else 0.5
-        if not pose_point_valid(pose[indices[0]]) or not all(pose_point_valid(pose[i], minimum) for i in indices[1:]):
+        if not pose_point_valid(pose[indices[0]]):
             continue
-        points = [tuple(getattr(world[i], axis) for axis in ("x", "y", "z")) for i in indices]
-        if not all(math.isfinite(value) for point in points for value in point):
+        tracked = len(world) >= 25 and all(pose_point_valid(pose[i], minimum) for i in indices[1:])
+        angle, reach, forward = 0.0, 0.0, 0.0
+        if tracked:
+            points = [tuple(getattr(world[i], axis) for axis in ("x", "y", "z")) for i in indices]
+            tracked = all(math.isfinite(value) for point in points for value in point)
+            if tracked:
+                shoulder, elbow, wrist = points
+                length = distance(shoulder, elbow) + distance(elbow, wrist)
+                try:
+                    angle = angle_at(shoulder, elbow, wrist)
+                    reach = min(1.0, distance(shoulder, wrist) / length)
+                    forward = (shoulder[2] - wrist[2]) / length
+                except (ValueError, ZeroDivisionError):
+                    tracked = False
+        if not tracked and (hand is None or hand.scale <= 0 or hand.extent <= 0):
             continue
-        shoulder, elbow, wrist = points
-        length = distance(shoulder, elbow) + distance(elbow, wrist)
-        if length < 1e-6:
-            continue
-        try:
-            angle = angle_at(shoulder, elbow, wrist)
-        except ValueError:
-            continue
-        hand = hands.get(side)
-        relative_height = (pose[indices[2]].y - pose[indices[0]].y) * height / shoulder_width
+        wrist_y = hand.landmarks[0].y if hand is not None else pose[indices[2]].y
+        relative_height = (wrist_y - pose[indices[0]].y) * height / shoulder_width
         observations[side] = ArmObservation(
             angle=angle,
-            reach=min(1.0, distance(shoulder, wrist) / length),
-            forward=(shoulder[2] - wrist[2]) / length,
+            reach=reach, forward=forward,
             hand_scale=hand.scale if hand else 0.0,
             fist_score=hand.fist_score if hand else 0.0,
             attack_band=-1.6 <= relative_height <= 0.4,
             open_hand=hand.open_hand if hand else False,
+            hand_extent=hand.extent if hand else 0.0,
+            arm_tracked=tracked,
         )
     return observations, hands, pose

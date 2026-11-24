@@ -15,14 +15,18 @@ class ArmObservation:
     fist_score: float        # Closed_Fist 점수, 손 미검출 시 0
     attack_band: bool = True
     open_hand: bool = False
+    hand_extent: float = 0.0   # 손 전체의 화면상 크기 / 어깨 너비
+    arm_tracked: bool = True
 
     def valid(self):
         return (
             all(math.isfinite(value) for value in (
-                self.angle, self.reach, self.forward, self.hand_scale, self.fist_score
+                self.angle, self.reach, self.forward, self.hand_scale, self.fist_score, self.hand_extent
             ))
             and 0 <= self.angle <= 180 and 0 <= self.reach <= 1.01
             and self.hand_scale >= 0 and 0 <= self.fist_score <= 1
+            and self.hand_extent >= 0
+            and (self.arm_tracked or self.hand_scale > 0 and self.hand_extent > 0)
             and self.attack_band
         )
 
@@ -35,9 +39,11 @@ class PunchConfig:
     fist_grace_seconds: float = 0.35
     tracking_gap_seconds: float = 0.35
     min_extend_seconds: float = 0.035
-    max_cycle_seconds: float = 2.5
+    max_cycle_seconds: float = 4.0
     rearm_seconds: float = 0.12
     return_hold_seconds: float = 0.05
+    reference_seconds: float = 0.6
+    reference_samples: int = 5
 
 
 @dataclass(frozen=True)
@@ -58,6 +64,9 @@ class ArmStatus:
     calibration: float
     observation: ArmObservation | None
     last_event: str
+    reference_ready: bool = False
+    capture_progress: float = 0.0
+    reference_mode: str = ""
 
 
 class ArmPunchDetector:
@@ -69,13 +78,17 @@ class ArmPunchDetector:
         self.side, self.config = side, config or PunchConfig()
         self.state = "CALIBRATING"
         self.baseline = None
+        self.extension_reference = None
+        self.reference_mode = ""
         self.samples = deque()
+        self.reference_samples = deque()
         self.extended = self.completed = self.interrupted = self.cycle = 0
         self.progress = 0.0
         self.observation = None
         self.last_event = ""
         self.last_call = self.last_valid = self.last_fist = None
         self.previous_progress = 0.0
+        self.previous_primary = 0.0
         self.started = self.guard_since = self.return_since = None
         self.peak = 0.0
 
@@ -83,19 +96,38 @@ class ArmPunchDetector:
         calibration = 1.0 if self.baseline else 0.0
         if self.samples and not self.baseline:
             calibration = min(1.0, (self.samples[-1][0] - self.samples[0][0]) / self.config.calibration_seconds)
+        capture = 0.0
+        if self.reference_samples:
+            capture = min(1.0, (self.reference_samples[-1][0] - self.reference_samples[0][0]) / self.config.reference_seconds)
         return ArmStatus(self.state, self.extended, self.completed, self.interrupted,
-                         self.progress, calibration, self.observation, self.last_event)
+                         self.progress, calibration, self.observation, self.last_event,
+                         self.extension_reference is not None, capture, self.reference_mode)
 
     def _cancel(self, reason="팔 추적 끊김"):
         if self.state in ("EXTENDING", "EXTENDED", "RETURNING"):
             self.interrupted += 1
             self.last_event = reason
-        self.state = "WAIT_GUARD" if self.baseline else "CALIBRATING"
+        self.state = ("CALIBRATING" if self.baseline is None else
+                      "NEEDS_EXTENSION" if self.extension_reference is None else "WAIT_GUARD")
         self.started = self.guard_since = self.return_since = None
-        self.previous_progress = self.progress = self.peak = 0.0
+        self.previous_progress = self.previous_primary = self.progress = self.peak = 0.0
+        self.reference_samples.clear()
+
+    @staticmethod
+    def _median_observation(values):
+        tracked = [value for value in values if value.arm_tracked]
+        medians = {field: median(getattr(value, field) for value in tracked) if tracked else 0.0
+                   for field in ("angle", "reach", "forward")}
+        medians["fist_score"] = median(value.fist_score for value in values)
+        scales = [value.hand_scale for value in values if value.hand_scale > 0]
+        medians["hand_scale"] = median(scales) if scales else 0.0
+        extents = [value.hand_extent for value in values if value.hand_extent > 0]
+        medians["hand_extent"] = median(extents) if extents else 0.0
+        medians["arm_tracked"] = bool(tracked)
+        return ArmObservation(**medians)
 
     def _calibrate(self, now, observation):
-        if (observation.fist_score < self.config.fist_threshold
+        if (not observation.arm_tracked or observation.fist_score < self.config.fist_threshold
                 or observation.angle > 145 or observation.hand_scale <= 0):
             self.samples.clear()
             return
@@ -110,21 +142,107 @@ class ArmPunchDetector:
             return
         if (len(values) >= self.config.calibration_samples
                 and now - self.samples[0][0] >= self.config.calibration_seconds):
-            self.baseline = ArmObservation(*(median(getattr(v, field) for v in values)
-                                             for field in ("angle", "reach", "forward", "hand_scale", "fist_score")))
+            self.baseline = self._median_observation(values)
             self.samples.clear()
-            self.state, self.last_event = "WAIT_GUARD", "가드 보정 완료"
+            self.state = "NEEDS_EXTENSION"
+            self.last_event = "가드 보정 완료"
             self.guard_since = now
 
-    def _score(self, observation):
+    def request_extension_reference(self):
+        """사용자가 실제로 뻗은 자세를 선언했을 때만 끝 자세 보정을 시작한다."""
+        if self.baseline is None:
+            self.last_event = "먼저 주먹 가드 보정을 완료하세요"
+            return False
+        self._cancel("뻗은 자세 보정 시작")
+        self.extension_reference = None
+        self.reference_mode = ""
+        self.reference_samples.clear()
+        self.state = "CAPTURING_EXTENSION"
+        self.last_event = "뻗은 자세를 그대로 유지하세요"
+        return True
+
+    def _capture_reference(self, now, observation):
+        self.reference_samples.append((now, observation))
+        while now - self.reference_samples[0][0] > self.config.reference_seconds + 0.3:
+            self.reference_samples.popleft()
+        values = [value for _, value in self.reference_samples]
+        candidate = self._median_observation(values)
+        approach = self._approach_reference_valid(candidate)
+        if approach:
+            unstable = (max(v.hand_scale for v in values) - min(v.hand_scale for v in values) > candidate.hand_scale * .4
+                        or max(v.hand_extent for v in values) - min(v.hand_extent for v in values) > candidate.hand_extent * .4)
+        else:
+            unstable = (max(v.angle for v in values) - min(v.angle for v in values) > 22
+                        or max(v.reach for v in values) - min(v.reach for v in values) > 0.12)
+        if unstable:
+            self.reference_samples.clear()
+            self.reference_samples.append((now, observation))
+            return
+        if (len(values) < self.config.reference_samples
+                or now - self.reference_samples[0][0] < self.config.reference_seconds):
+            return
+        reference = candidate
+        self.reference_samples.clear()
+        arm_reference = reference.arm_tracked and (reference.angle - self.baseline.angle >= 12
+                                                  or reference.reach - self.baseline.reach >= .04)
+        if not arm_reference and not approach:
+            self.last_event = "가드와 차이가 작습니다. 팔을 더 뻗어 유지하세요"
+            return
+        self.extension_reference = reference
+        self.reference_mode = "HAND_APPROACH" if approach else "ARM_RANGE"
+        self.state, self.last_event = "WAIT_GUARD", "뻗기 보정 완료. 가드로 회수하세요"
+        self.guard_since = None
+        self.previous_progress = self.previous_primary = 0.0
+
+    def _approach_reference_valid(self, reference):
         base = self.baseline
-        clamp = lambda value: max(0.0, min(1.5, value))
-        reach = clamp((observation.reach - base.reach) / max(0.1, 0.98 - base.reach))
-        angle = clamp((observation.angle - base.angle) / max(30, 165 - base.angle))
-        depth = clamp((observation.forward - base.forward) / 0.35)
-        growth = clamp((observation.hand_scale / base.hand_scale - 1) / 0.35)
-        # 깊이나 손 크기만 변해서는 뻗기 조건을 통과하지 못한다.
-        return 0.55 * reach + 0.35 * angle + 0.1 * max(depth, growth)
+        return (base.hand_scale > 0 and base.hand_extent > 0
+                and reference.hand_scale >= base.hand_scale * 1.6
+                and reference.hand_scale - base.hand_scale >= .06
+                and reference.hand_extent >= base.hand_extent * 1.3
+                and reference.hand_extent - base.hand_extent >= .08)
+
+    def _approach_scores(self, observation):
+        base, reference = self.baseline, self.extension_reference
+        return tuple(max(0.0, min(1.5, (getattr(observation, field) - getattr(base, field)) /
+                                  (getattr(reference, field) - getattr(base, field))))
+                     for field in ("hand_scale", "hand_extent"))
+
+    def _reference_scores(self, observation):
+        """개인별 가드=0, 직접 보정한 뻗은 자세=1로 각 특징을 정규화한다."""
+        base, reference = self.baseline, self.extension_reference
+        if self.reference_mode == "HAND_APPROACH":
+            values = self._approach_scores(observation)
+            return sum(values) / 2, sum(values) / 2
+        components = []
+        for field, minimum, weight, primary in (
+            ("reach", 0.04, 0.45, True), ("angle", 12, 0.35, True),
+            ("forward", 0.12, 0.10, False), ("hand_scale", 0.0, 0.10, False),
+        ):
+            span = getattr(reference, field) - getattr(base, field)
+            if field == "hand_scale":
+                if observation.hand_scale <= 0 or reference.hand_scale <= 0 or base.hand_scale <= 0:
+                    continue
+                if reference.hand_scale / base.hand_scale < 1.25:
+                    continue
+            elif field == "forward":
+                if abs(span) < minimum:
+                    continue
+            elif span < minimum:
+                continue
+            if abs(span) < 1e-9:
+                continue
+            value = max(0.0, min(1.5, (getattr(observation, field) - getattr(base, field)) / span))
+            components.append((value, weight, primary))
+        primary_components = [(value, weight) for value, weight, primary in components if primary]
+        if not primary_components:
+            return 0.0, 0.0
+        score = sum(value * weight for value, weight, _ in components) / sum(weight for _, weight, _ in components)
+        primary_score = sum(value * weight for value, weight in primary_components) / sum(weight for _, weight in primary_components)
+        return score, primary_score
+
+    def _score(self, observation):
+        return self._reference_scores(observation)[0]
 
     def update(self, now: float, observation: ArmObservation | None):
         if not math.isfinite(now):
@@ -132,7 +250,10 @@ class ArmPunchDetector:
         if self.last_call is not None and now <= self.last_call:
             return ()  # 같은 영상 프레임을 UI가 다시 읽어도 처리하지 않는다.
         self.last_call = now
-        if observation is None or not observation.valid():
+        missing_mode_input = observation is not None and self.extension_reference is not None and (
+            self.reference_mode == "HAND_APPROACH" and (observation.hand_scale <= 0 or observation.hand_extent <= 0)
+            or self.reference_mode == "ARM_RANGE" and not observation.arm_tracked)
+        if observation is None or not observation.valid() or missing_mode_input:
             self.observation = None
             if self.last_valid is not None and now - self.last_valid > self.config.tracking_gap_seconds:
                 self._cancel()
@@ -151,11 +272,19 @@ class ArmPunchDetector:
             self._calibrate(now, observation)
             return ()
 
-        base = self.baseline
+        if self.state == "CAPTURING_EXTENSION":
+            self._capture_reference(now, observation)
+            return ()
+        if self.state == "NEEDS_EXTENSION":
+            return ()
+
         score = self._score(observation)
-        speed = (score - self.previous_progress) / gap if gap and gap <= self.config.tracking_gap_seconds else 0.0
+        primary = self._reference_scores(observation)[1]
+        speed = (primary - self.previous_primary) / gap if gap and gap <= self.config.tracking_gap_seconds else 0.0
         self.previous_progress, self.progress = score, score
-        at_guard = observation.reach <= base.reach + 0.08 and observation.angle <= base.angle + 20
+        self.previous_primary = primary
+        at_guard = (max(self._approach_scores(observation)) <= .30
+                    if self.reference_mode == "HAND_APPROACH" else primary <= .25 and score <= .35)
         fist_recent = (not observation.open_hand and self.last_fist is not None
                        and now - self.last_fist <= self.config.fist_grace_seconds)
         if self.started is not None and now - self.started > self.config.max_cycle_seconds:
@@ -175,20 +304,21 @@ class ArmPunchDetector:
             return ()
 
         if self.state == "READY":
-            if (fist_recent and score >= 0.22 and speed > 0.25
-                    and observation.reach >= base.reach + 0.035
-                    and observation.angle >= base.angle + 8):
-                self.state, self.started, self.peak = "EXTENDING", now, score
+            starts = primary >= 0.20 and score >= 0.22 and speed > 0.15
+            if fist_recent and starts:
+                self.state, self.peak = "EXTENDING", score
+                self.started = now - min(gap or 0.0, 0.12)
                 self.cycle += 1
-            return ()
+            else:
+                return ()
 
         if self.state == "EXTENDING":
             # 가드에서 확인한 주먹을 이 동작에 유지한다. 정면으로 뻗을 때의
             # 일시적인 손 분류 실패만으로 취소하지 않는다. 명확한 손바닥/추적 단절은 위에서 취소한다.
             self.peak = max(self.peak, score)
-            if (now - self.started >= self.config.min_extend_seconds
-                    and score >= 0.65 and observation.reach >= base.reach + 0.12
-                    and observation.angle >= max(130, base.angle + 30)):
+            at_extension = (min(self._approach_scores(observation)) >= .70
+                            if self.reference_mode == "HAND_APPROACH" else primary >= .70 and score >= .70)
+            if now - self.started >= self.config.min_extend_seconds and at_extension:
                 self.state = "EXTENDED"
                 self.extended += 1
                 self.last_event = "뻗기 인식"

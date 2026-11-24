@@ -8,6 +8,7 @@ import json
 import math
 import os
 from pathlib import Path
+import queue
 import ssl
 import sys
 import tempfile
@@ -29,6 +30,8 @@ STATE_TEXT = {
     "CALIBRATING": "가드 보정 중", "WAIT_GUARD": "가드로 복귀",
     "READY": "준비 완료", "EXTENDING": "뻗는 중", "EXTENDED": "뻗음",
     "RETURNING": "회수 중",
+    "NEEDS_EXTENSION": "뻗기 보정 필요",
+    "CAPTURING_EXTENSION": "뻗기 보정 중",
 }
 HAND_CONNECTIONS = ((0, 1), (1, 2), (2, 3), (3, 4), (0, 5), (5, 6), (6, 7), (7, 8),
                     (5, 9), (9, 10), (10, 11), (11, 12), (9, 13), (13, 14), (14, 15),
@@ -91,6 +94,7 @@ class PunchWorker(threading.Thread):
         self.config = PunchConfig(fist_threshold=args.fist_threshold)
         self.detector = BilateralPunchDetector(self.config)
         self.stop_event, self.reset_event = threading.Event(), threading.Event()
+        self.reference_requests = queue.SimpleQueue()
         self.lock = threading.Lock()
         self.latest, self.error, self.backend = None, "", "준비 중"
         self.frames = 0
@@ -139,6 +143,14 @@ class PunchWorker(threading.Thread):
                     if self.reset_event.is_set():
                         self.detector = BilateralPunchDetector(self.config)
                         self.reset_event.clear()
+                        print(json.dumps({"control": "reset_calibration"}), flush=True)
+                    while True:
+                        try:
+                            side = self.reference_requests.get_nowait()
+                        except queue.Empty:
+                            break
+                        accepted = self.detector.arms[side].request_extension_reference()
+                        print(json.dumps({"control": "capture_extension", "side": side, "accepted": accepted}), flush=True)
                     height, width = rgb.shape[:2]
                     observations, hands, pose = extract_observations(pose_result, gesture_result, width, height)
                     events = self.detector.update(captured, observations)
@@ -164,6 +176,11 @@ class PunchWorker(threading.Thread):
                             "reach": round(view.observation.reach, 3) if view.observation else None,
                             "fist": round(view.observation.fist_score, 3) if view.observation else None,
                             "open": view.observation.open_hand if view.observation else None,
+                            "reference": view.reference_ready,
+                            "mode": view.reference_mode,
+                            "arm_tracked": view.observation.arm_tracked if view.observation else False,
+                            "hand_extent": round(view.observation.hand_extent, 3) if view.observation else None,
+                            "hand_scale": round(view.observation.hand_scale, 3) if view.observation else None,
                             "reason": view.last_event,
                         } for side, view in arms.items()}}), flush=True)
                     times.append(inference_end)
@@ -184,7 +201,11 @@ class PunchWorker(threading.Thread):
         return {"processed_frames": self.frames, "backend": self.backend, "error": self.error,
                 "arms": {side: {"calibrated": detector.baseline is not None,
                                  "extended": detector.extended, "completed": detector.completed,
-                                 "interrupted": detector.interrupted}
+                                 "interrupted": detector.interrupted,
+                                 "extension_reference": detector.extension_reference is not None,
+                                 "reference_mode": detector.reference_mode,
+                                 "guard_angle": round(detector.baseline.angle, 1) if detector.baseline else None,
+                                 "extended_angle": round(detector.extension_reference.angle, 1) if detector.extension_reference else None}
                          for side, detector in self.detector.arms.items()},
                 "metrics": self.metrics, "camera_closed": not self.is_alive()}
 
@@ -213,15 +234,30 @@ def draw_arm_panel(screen, side, view, y, fonts):
     base.text(screen, body, STATE_TEXT[view.state], (x + 108, y + 12), base.GREEN if view.state == "READY" else base.TEXT)
     observation = view.observation
     fist = observation.fist_score if observation else 0
-    base.text(screen, small, f"주먹 인식 점수  {fist:.2f}", (x + 14, y + 49), color)
-    detail = f"팔꿈치 {observation.angle:.0f}°   팔 펴짐 {observation.reach:.2f}" if observation else "팔 추적 대기 / 가려진 관절 확인"
+    reference_label = ("정면 주먹 기준" if view.reference_mode == "HAND_APPROACH" else
+                       "팔 기준" if view.reference_ready else "끝 자세 보정 대기")
+    base.text(screen, small, f"주먹 {fist:.2f}  |  {reference_label}", (x + 14, y + 49), color)
+    detail = "손·팔 추적 대기"
+    if observation:
+        source = (f"각도 {observation.angle:.0f}° / 팔 {observation.reach:.2f}" if observation.arm_tracked
+                  else "팔 가림 / 손 추적 중")
+        detail = f"{source} / 진행 {min(100, view.progress * 100):.0f}%"
     base.text(screen, small, detail, (x + 14, y + 77), base.MUTED)
-    progress = view.calibration if view.state == "CALIBRATING" else min(1, view.progress)
+    progress = (view.calibration if view.state == "CALIBRATING" else
+                view.capture_progress if view.state == "CAPTURING_EXTENSION" else min(1, view.progress))
     pygame.draw.rect(screen, base.BG, (x + 14, y + 112, width - 28, 12), border_radius=4)
     pygame.draw.rect(screen, color, (x + 14, y + 112, int((width - 28) * progress), 12), border_radius=4)
     base.text(screen, body, f"뻗기 {view.extended}    회수 완료 {view.completed}", (x + 14, y + 139))
     if view.state == "CALIBRATING":
         message = "팔을 접고 주먹 가드를 1초간 유지"
+    elif view.state == "NEEDS_EXTENSION":
+        message = f"[{1 if side == 'left' else 2}]키를 누르고 이 팔을 뻗어 유지하세요"
+    elif view.state == "CAPTURING_EXTENSION":
+        message = "뻗은 자세 유지 중… 보정 후 가드로 회수"
+    elif view.state == "EXTENDED":
+        message = "뻗기 인정. 처음 보정한 가드로 회수하세요"
+    elif view.state == "RETURNING":
+        message = "회수 중. 처음 가드 위치로 돌아오세요"
     else:
         message = "최근: " + view.last_event if view.last_event else "가드에서 한 손씩 뻗었다 회수하세요"
     base.wrapped_text(screen, small, message, x + 14, y + 181, width - 28, base.MUTED)
@@ -237,7 +273,7 @@ def run_preview(args, pose_content, hand_content):
         fonts = base.fonts()
         clock = pygame.time.Clock()
         video_area = pygame.Rect(16, 98, 704, 528)
-        empty = BilateralPunchDetector().snapshot()
+        empty = BilateralPunchDetector(worker.config).snapshot()
         mirror, running, sequence, image_mirror = not args.no_mirror, True, -1, None
         image_surface, image_rect = None, video_area
         worker.start()
@@ -250,13 +286,17 @@ def run_preview(args, pose_content, hand_content):
                     mirror = not mirror
                 elif event.type == pygame.KEYDOWN and event.key == pygame.K_c:
                     worker.reset_event.set()
+                elif event.type == pygame.KEYDOWN and event.key in (pygame.K_1, pygame.K_KP1):
+                    worker.reference_requests.put("left")
+                elif event.type == pygame.KEYDOWN and event.key in (pygame.K_2, pygame.K_KP2):
+                    worker.reference_requests.put("right")
             if args.duration is not None and time.perf_counter() - started >= args.duration:
                 running = False
             frame, error = worker.snapshot()
             age_ms = (time.perf_counter() - frame.captured_at) * 1000 if frame else 0
             screen.fill(base.BG)
             base.text(screen, fonts[0], "양손 주먹 · 뻗기와 회수 실험", (16, 14))
-            base.text(screen, fonts[2], "가드 보정 → 왼손 뻗기·회수 → 오른손 뻗기·회수   |   실제 팔 기준으로 표시", (18, 57), base.MUTED)
+            base.text(screen, fonts[2], "가드 보정 → 1·2키로 뻗은 자세 보정 → 양손 뻗기·회수 시험", (18, 57), base.MUTED)
             pygame.draw.rect(screen, base.PANEL, video_area)
             if frame:
                 if frame.sequence != sequence or mirror != image_mirror:
@@ -285,7 +325,7 @@ def run_preview(args, pose_content, hand_content):
             if frame:
                 stats += f"  |  영상 {frame.fps:.1f} FPS  |  두 모델 {frame.inference_ms:.0f} ms  |  결과 경과 {age_ms:.0f} ms"
             base.text(screen, fonts[2], stats, (18, 636), base.MUTED)
-            base.text(screen, fonts[2], "ESC: 종료    M: 거울 보기    C: 보정·횟수 초기화    영상 저장 없음", (18, 671), base.MUTED)
+            base.text(screen, fonts[2], "1: 왼팔 뻗기 보정  2: 오른팔 뻗기 보정  C: 전체 초기화  M: 거울 보기  ESC: 종료", (18, 671), base.MUTED)
             pygame.display.flip()
             clock.tick(60)
     finally:

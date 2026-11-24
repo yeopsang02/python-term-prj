@@ -50,13 +50,28 @@ class FeatureTests(unittest.TestCase):
         hands = associate_hands(pose, result, 640, 480)
         self.assertEqual(list(hands), ["left"])
 
-    def test_low_visibility_elbow_disables_that_arm_only(self):
+    def test_visible_hand_survives_occluded_elbow_as_hand_only_input(self):
         pose, result = pose_fixture()
         pose[13].visibility = .1
         hands = gesture_fixture([hand_at(.75, .3), hand_at(.25, .3)], [.9, .9])
         observations, _, _ = extract_observations(result, hands, 640, 480)
-        self.assertIsNone(observations["left"])
+        self.assertIsNotNone(observations["left"])
+        self.assertFalse(observations["left"].arm_tracked)
+        self.assertGreater(observations["left"].hand_extent, 0)
         self.assertIsNotNone(observations["right"])
+
+    def test_occluded_elbow_without_hand_produces_no_input(self):
+        pose, result = pose_fixture()
+        pose[13].visibility = .1
+        observations, _, _ = extract_observations(result, gesture_fixture([], []), 640, 480)
+        self.assertIsNone(observations["left"])
+
+    def test_hand_only_input_without_world_landmarks(self):
+        _, result = pose_fixture()
+        result.pose_world_landmarks = []
+        observations, _, _ = extract_observations(result, gesture_fixture([hand_at(.75, .3)], [.9]), 640, 480)
+        self.assertTrue(observations["left"].valid())
+        self.assertFalse(observations["left"].arm_tracked)
 
     def test_empty_model_results_produce_no_observations(self):
         pose = Item(pose_landmarks=[], pose_world_landmarks=[])

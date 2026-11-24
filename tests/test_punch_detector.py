@@ -18,6 +18,11 @@ class PunchSequenceTests(unittest.TestCase):
         self.now = 0.0
         self.events = []
         self.feed(GUARD, GUARD, 12)
+        for arm in self.detector.arms.values():
+            self.assertEqual(arm.state, "NEEDS_EXTENSION")
+            arm.request_extension_reference()
+        self.feed(FULL, FULL, 20)
+        self.feed(GUARD, GUARD, 12)
         self.assertTrue(all(arm.state == "READY" for arm in self.detector.arms.values()))
 
     def feed(self, left, right=GUARD, frames=1):
