@@ -390,12 +390,12 @@ def run(args):
                     keys = {"right": held[pygame.K_j], "left": held[pygame.K_f]}
                 events = [PunchDelivery(event, now) for event in keyboard.update(now, dt, keys)]
                 arms = keyboard.detector.snapshot()
-                dodge_keys = ({"left": 1.25 <= elapsed < 1.6 or 8.45 <= elapsed < 9.2, "right": 2 <= elapsed < 2.35,
+                dodge_keys = ({"left": 1.25 <= elapsed < 1.6 or (defense.attack == 2 and defense.phase == "WINDUP"), "right": 2 <= elapsed < 2.35,
                                }
                               if args.self_test else {"left": held[pygame.K_a], "right": held[pygame.K_d]})
                 dodge_events = keyboard.update_dodge(now, dt, dodge_keys)
                 dodge = keyboard.dodge_detector.snapshot()
-                guarding = (elapsed < 5 if args.self_test else held[pygame.K_g]) and not any(p > .2 for p in keyboard.progress.values())
+                guarding = (defense.attack <= 1 if args.self_test else held[pygame.K_g]) and not any(p > .2 for p in keyboard.progress.values())
                 guard = GuardStatus(now, True, bool(guarding), bool(guarding))
                 defense.observe(defense_sample(guard, dodge))
             ready = (fresh and guard.tracked and dodge.tracked and dodge.calibration >= 1
@@ -429,7 +429,7 @@ def run(args):
             animation.update(dt)
             render(screen, session, animation, now, fonts, arms, preview, frame, mirror, fresh, demo, notice, dodge, guard, defense, combat_started, ready)
             pygame.display.flip()
-            if args.self_test and now - started >= 15 or args.duration and now - started >= args.duration:
+            if args.self_test and now - started >= 12 or args.duration and now - started >= args.duration:
                 running = False
     finally:
         if worker:

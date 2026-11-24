@@ -82,9 +82,10 @@ class SameFrameStateTests(unittest.TestCase):
 
     def test_real_position_detector_evades_while_head_is_at_side(self):
         detector, game, completed, result = DodgeDetector(), DefensePractice(), [], None
+        impact = 1 + game.cooldown + game.windup
         for index in range(111):
             now = index * .05
-            low = 4.55 <= now <= 5.2
+            low = impact - .45 <= now <= impact + .2
             completed.extend(detector.update(now, HeadObservation(388 if low else 320, 200, y=200)))
             game.observe(defense_sample(GuardStatus(now, True), detector.snapshot()))
             if index == 20:

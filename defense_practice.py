@@ -39,7 +39,7 @@ class DefenseResult:
 
 
 class DefensePractice:
-    cooldown = 3.0
+    cooldown = 2.0
     windup = 1.0
     history_age = .20
     result_wait = .35
