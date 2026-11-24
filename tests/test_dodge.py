@@ -1,4 +1,4 @@
-"""회피의 느슨한 기준, 중복 방지, 복귀, 추적 단절, 연습 타이밍을 검사한다."""
+"""더킹·위빙 경로, 중복 방지, 복귀, 추적 단절과 연습 규칙 검사."""
 
 from dataclasses import replace
 from types import SimpleNamespace as Item
@@ -12,90 +12,147 @@ from sandbag_session import KeyboardInput
 
 class DodgeTests(unittest.TestCase):
     def setUp(self):
-        self.detector = DodgeDetector()
-        self.now = 0.0
-        self.events = []
-        self.feed(0, 20)
+        self.detector, self.now, self.events = DodgeDetector(), 0.0, []
+        self.feed(0, 0, 20)
         self.assertEqual(self.detector.state, "READY")
 
-    def feed(self, offset, frames=1, **overrides):
+    def feed(self, x, y=0, frames=1, **overrides):
         for _ in range(frames):
             self.now += .05
-            observation = None if offset is None else replace(HeadObservation(320 + offset * 200, 200), **overrides)
+            observation = None if x is None else replace(HeadObservation(320 + x * 200, 200, y=200 + y * 200), **overrides)
             self.events.extend(self.detector.update(self.now, observation))
 
-    def test_small_left_motion_is_counted_before_half_a_shoulder_width(self):
-        self.feed(.19, 6)
-        self.assertEqual(self.detector.counts, {"left": 1, "right": 0})
-        self.assertEqual(self.events[0].side, "left")
+    def duck(self, sign=1):
+        self.feed(sign * .22, .22, 6)
+        self.feed(0, 0, 9)
 
-    def test_small_right_motion_is_counted(self):
-        self.feed(-.19, 6)
-        self.assertEqual(self.detector.counts, {"left": 0, "right": 1})
+    def weave(self, origin=1):
+        self.feed(.28 * origin, 0, 6)
+        self.feed(.28 * origin, .24, 5)
+        self.feed(0, .27, 4)
+        self.feed(-.28 * origin, .24, 4)
+        self.feed(-.28 * origin, 0, 9)
 
-    def test_neutral_jitter_is_not_a_dodge(self):
-        for _ in range(20):
-            self.feed(.07)
-            self.feed(-.07)
+    def test_small_diagonal_duck_counts_after_rising(self):
+        self.feed(.19, .18, 6)
+        self.assertEqual(self.events, [])
+        self.assertTrue(self.detector.snapshot().active)
+        self.feed(0, 0, 9)
+        self.assertEqual([(e.kind, e.side) for e in self.events], [("duck", "left")])
+
+    def test_right_duck(self):
+        self.duck(-1)
+        self.assertEqual(self.detector.motions["duck_right"], 1)
+
+    def test_horizontal_slide_does_not_count_as_duck_or_weave(self):
+        self.feed(.3, 0, 8)
+        self.feed(-.3, 0, 8)
+        self.feed(0, 0, 8)
         self.assertEqual(self.events, [])
 
-    def test_holding_one_side_counts_only_once(self):
-        self.feed(.3, 60)
-        self.assertEqual(len(self.events), 1)
-
-    def test_directly_crossing_to_other_side_does_not_rearm(self):
-        self.feed(.3, 8)
-        self.feed(-.3, 12)
-        self.assertEqual(len(self.events), 1)
-        self.feed(0, 8)
-        self.feed(-.3, 8)
-        self.assertEqual([e.side for e in self.events], ["left", "right"])
-
-    def test_single_frame_spike_does_not_count(self):
-        self.feed(.24)
-        self.feed(0, 6)
+    def test_vertical_dip_without_side_direction_is_not_a_side_duck(self):
+        self.feed(0, .25, 6)
+        self.feed(0, 0, 8)
         self.assertEqual(self.events, [])
 
-    def test_missing_input_does_not_complete_a_dodge_or_bridge_tracking_gap(self):
-        self.feed(.3, 8)
-        self.feed(None, 10)
-        self.feed(-.3, 8)
-        self.assertEqual(len(self.events), 1)
-        self.feed(0, 8)
-        self.feed(-.3, 8)
-        self.assertEqual(len(self.events), 2)
+    def test_noise_and_shallow_movement_do_not_count(self):
+        self.feed(.25, .08, 10)
+        self.feed(-.25, .08, 10)
+        self.feed(0, 0, 8)
+        self.assertEqual(self.events, [])
 
-    def test_a_long_frame_gap_requires_center_before_new_dodge(self):
+    def test_holding_low_does_not_count_and_rise_counts_once(self):
+        self.feed(.25, .25, 25)
+        self.assertEqual(self.events, [])
+        self.feed(0, 0, 30)
+        self.assertEqual(len(self.events), 1)
+
+    def test_left_to_right_weave_is_not_also_a_duck(self):
+        self.weave(1)
+        self.assertEqual([(e.kind, e.start_side, e.side) for e in self.events], [("weave", "left", "right")])
+        self.assertEqual(self.detector.motions["duck_left"] + self.detector.motions["duck_right"], 0)
+
+    def test_right_to_left_weave(self):
+        self.weave(-1)
+        self.assertEqual(self.detector.motions["weave_right_to_left"], 1)
+
+    def test_weaving_can_chain_from_endpoint_without_center_hold(self):
+        self.weave(1)
+        self.feed(-.28, .24, 5)
+        self.feed(0, .27, 4)
+        self.feed(.28, .24, 4)
+        self.feed(.28, 0, 9)
+        self.assertEqual([e.kind for e in self.events], ["weave", "weave"])
+        self.assertEqual([e.side for e in self.events], ["right", "left"])
+
+    def test_no_duck_is_emitted_before_weave_classification(self):
+        self.feed(.28, 0, 6)
+        self.feed(.28, .24, 5)
+        self.feed(-.28, .24, 7)
+        self.assertEqual(self.events, [])
+        self.feed(-.28, 0, 9)
+        self.assertEqual([e.kind for e in self.events], ["weave"])
+
+    def test_crossing_only_after_rise_does_not_relabel_completed_duck_as_weave(self):
+        self.feed(.28, 0, 6)
+        self.feed(.28, .24, 6)
+        self.feed(.28, 0, 9)
+        self.feed(-.28, 0, 9)
+        self.assertEqual([e.kind for e in self.events], ["duck"])
+
+    def test_lost_tracking_cannot_complete_a_motion(self):
+        self.feed(.28, .24, 5)
+        self.feed(None, frames=10)
+        self.feed(-.28, 0, 8)
+        self.assertEqual(self.events, [])
+        self.feed(0, 0, 10)
+        self.duck(-1)
+        self.assertEqual([e.kind for e in self.events], ["duck"])
+
+    def test_long_frame_gap_requires_center_before_new_motion(self):
         self.now += 1
-        self.feed(.3, 8)
+        self.duck()
         self.assertEqual(self.events, [])
-        self.feed(0, 8)
-        self.feed(.3, 8)
+        self.duck()
         self.assertEqual(len(self.events), 1)
 
-    def test_current_shoulder_scale_change_does_not_create_motion(self):
-        self.feed(0, 8, shoulder_width=100)
+    def test_single_frame_large_spike_is_not_a_completed_duck(self):
+        self.feed(.4, .7)
+        self.feed(0, 0, 12)
+        self.assertEqual(self.events, [])
+
+    def test_motion_timeout_cancels_without_completion(self):
+        self.feed(.25, .25, 75)
+        self.feed(0, 0, 12)
+        self.assertEqual(self.events, [])
+
+    def test_shoulder_width_change_alone_does_not_create_motion(self):
+        self.feed(0, 0, 12, shoulder_width=100)
         self.assertEqual(self.events, [])
 
     def test_duplicate_timestamp_does_not_recount(self):
-        self.feed(.3, 6)
-        self.assertEqual(self.detector.update(self.now, HeadObservation(380, 200)), ())
+        self.duck()
+        self.assertEqual(self.detector.update(self.now, HeadObservation(320, 200, y=200)), ())
         self.assertEqual(len(self.events), 1)
 
-    def test_unstable_start_does_not_calibrate(self):
+    def test_vertical_movement_during_calibration_does_not_set_neutral(self):
         detector = DodgeDetector()
         for index in range(30):
-            detector.update(index * .05, HeadObservation(320 + (index % 2) * 60, 200))
+            detector.update(index * .05, HeadObservation(320, 200, y=200 + (index % 2) * 60))
         self.assertIsNone(detector.baseline)
 
-    def test_anatomical_direction_works_when_source_x_axis_is_reversed(self):
+    def test_direction_uses_anatomical_axis(self):
         detector = DodgeDetector()
         for index in range(20):
-            detector.update(index * .05, HeadObservation(320, 200, -1))
+            detector.update(index * .05, HeadObservation(320, 200, -1, 200))
         events = []
-        for index in range(8):
-            events.extend(detector.update(1 + index * .05, HeadObservation(280, 200, -1)))
-        self.assertEqual([e.side for e in events], ["left"])
+        for index in range(1, 8):
+            events.extend(detector.update(1 + index * .05, HeadObservation(275, 200, -1, 245)))
+        for index in range(8, 18):
+            events.extend(detector.update(1 + index * .05, HeadObservation(320, 200, -1, 200)))
+        self.assertEqual([(e.kind, e.side) for e in events], [("duck", "left")])
+
+
 
 
 class HeadFeatureTests(unittest.TestCase):
@@ -147,8 +204,8 @@ class PracticeTests(unittest.TestCase):
     def test_early_or_late_dodge_is_not_success(self):
         practice = self.cue()
         self.assertFalse(practice.accept(DodgeEvent("left", 2.9, 1)))
-        self.assertFalse(practice.accept(DodgeEvent("left", 5.1, 2)))
-        practice.update(5.2, True, True)
+        self.assertFalse(practice.accept(DodgeEvent("left", 6.1, 2)))
+        practice.update(6.2, True, True)
         self.assertEqual(practice.misses, 1)
 
     def test_lost_tracking_cancels_cue_without_penalty(self):
@@ -172,12 +229,22 @@ class PracticeTests(unittest.TestCase):
         events = []
         for index in range(1, 31):
             events.extend(keyboard.update_dodge(10 + index * .02, .02, {"left": True}))
-        self.assertEqual(len(events), 1)
+        self.assertEqual(len(events), 0)
         for index in range(31, 61):
             events.extend(keyboard.update_dodge(10 + index * .02, .02, {}))
         for index in range(61, 91):
             events.extend(keyboard.update_dodge(10 + index * .02, .02, {"right": True}))
+        for index in range(91, 121):
+            events.extend(keyboard.update_dodge(10 + index * .02, .02, {}))
         self.assertEqual([e.side for e in events], ["left", "right"])
+
+    def test_wrong_motion_kind_cannot_satisfy_matching_direction(self):
+        practice = self.cue()
+        practice.accept(DodgeEvent("left", 4, 1, "weave", "right"))
+        self.assertEqual((practice.successes, practice.misses), (0, 1))
+
+    def test_sequence_contains_both_ducks_and_both_weaving_directions(self):
+        self.assertEqual(DodgePractice.sequence, (("duck", "left"), ("duck", "right"), ("weave", "right"), ("weave", "left")))
 
 
 class WorkerDodgeTests(unittest.TestCase):

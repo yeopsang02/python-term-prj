@@ -41,8 +41,12 @@ class KeyboardInput:
         self.progress = {"left": 0.0, "right": 0.0}
         self.dodge_detector = DodgeDetector()
         self.head_offset = 0.0
+        self.head_drop = 0.0
+        self.weave_started = None
+        self.weave_origin = None
+        self.previous_weave = {"left": False, "right": False}
         for index in range(20):
-            self.dodge_detector.update(now - 1.1 + index * .05, HeadObservation(320, 200))
+            self.dodge_detector.update(now - 1.1 + index * .05, HeadObservation(320, 200, y=200))
         # 데모에서는 알려진 합성 자세로 보정 절차만 미리 수행한다.
         warmup = now - 3.0
         for index in range(25):
@@ -66,8 +70,32 @@ class KeyboardInput:
         return self.detector.update(now, observations)
 
     def update_dodge(self, now, dt, held):
-        direction = int(held.get("left", False)) - int(held.get("right", False))
-        target = direction * .32
-        step = dt * 3
-        self.head_offset += max(-step, min(step, target - self.head_offset))
-        return self.dodge_detector.update(now, HeadObservation(320 + self.head_offset * 200, 200))
+        for side in ("left", "right"):
+            pressed = held.get("weave_" + side, False)
+            if pressed and not self.previous_weave[side] and self.weave_started is None:
+                self.weave_started, self.weave_origin = now, side
+            self.previous_weave[side] = pressed
+        if self.weave_started is not None:
+            elapsed = now - self.weave_started
+            sign = 1 if self.weave_origin == "left" else -1
+            # 왼/오른 시작 자세 → 아래 중앙 → 반대쪽 아래 → 반대쪽 상승.
+            points = ((0, 0, 0), (.22, .28 * sign, 0), (.4, .28 * sign, 0),
+                      (.65, .12 * sign, .26), (.9, -.24 * sign, .26), (1.15, -.28 * sign, 0),
+                      (1.5, -.28 * sign, 0), (1.7, 0, 0))
+            target_x, target_y = 0.0, 0.0
+            for a, b in zip(points, points[1:]):
+                if a[0] <= elapsed <= b[0]:
+                    fraction = (elapsed - a[0]) / (b[0] - a[0])
+                    target_x, target_y = (a[i] + fraction * (b[i] - a[i]) for i in (1, 2))
+                    break
+            if elapsed >= points[-1][0]:
+                self.weave_started = None
+            self.head_offset, self.head_drop = target_x, target_y
+        else:
+            direction = int(held.get("left", False)) - int(held.get("right", False))
+            target_x, target_y = direction * .28, .24 if direction else 0.0
+            step = dt * 3
+            self.head_offset += max(-step, min(step, target_x - self.head_offset))
+            self.head_drop += max(-step, min(step, target_y - self.head_drop))
+        return self.dodge_detector.update(now, HeadObservation(320 + self.head_offset * 200, 200,
+                                                              y=200 + self.head_drop * 200))

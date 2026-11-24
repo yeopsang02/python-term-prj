@@ -224,6 +224,7 @@ class PunchWorker(threading.Thread):
     def summary(self):
         return {"processed_frames": self.frames, "backend": self.backend, "error": self.error,
                 "dodges": self.dodge_detector.snapshot().counts,
+                "dodge_motions": self.dodge_detector.snapshot().motions,
                 "stance": "southpaw", "extension_threshold": self.config.extension_threshold,
                 "arms": {side: {"calibrated": detector.baseline is not None,
                                  "punch": PUNCH_TYPES[side],
