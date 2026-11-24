@@ -22,6 +22,7 @@ from punch_features import extract_observations
 from dodge_detector import DodgeDetector, head_observation
 from guard_detector import GuardStatus, guard_status
 from defense_practice import DefenseSample, defense_sample
+from punch_delivery import PunchDelivery
 
 cv2, mp, np, pygame = base.cv2, base.mp, base.np, base.pygame
 vision = base.vision
@@ -197,7 +198,7 @@ class PunchWorker(threading.Thread):
                                 metric[name + "_max"] = max(metric[name + "_max"], getattr(observation, name))
                     for event in events:
                         if self.publish_events:
-                            self.event_queue.put(("punch", event))
+                            self.event_queue.put(("punch", PunchDelivery(event, time.perf_counter())))
                         print(json.dumps({"event": event.phase, "side": event.side, "cycle": event.cycle,
                                           "punch": PUNCH_TYPES[event.side],
                                           "elapsed": round(event.timestamp - started, 3)}), flush=True)

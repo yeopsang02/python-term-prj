@@ -16,6 +16,7 @@ from sandbag_session import KeyboardInput, SandbagSession
 from dodge_detector import DodgeDetector
 from guard_detector import GuardStatus
 from defense_practice import DefensePractice, defense_sample
+from punch_delivery import PunchDelivery, dispatch_punch
 
 pygame, base = tracking.pygame, tracking.base
 BG, PANEL, INK = (12, 18, 29), (22, 32, 48), (235, 241, 249)
@@ -176,7 +177,7 @@ def draw_dodge_status(screen, dodge, fonts):
         pygame.draw.circle(screen, CYAN if dodge.active else INK if dodge.tracked else MUTED, (x, 614), 5)
 
 
-def draw_status(screen, side, status, y, fonts):
+def draw_status(screen, side, status, y, fonts, hits):
     rect = pygame.Rect(696, y, 380, 91)
     color = SIDE_COLORS[side]
     pygame.draw.rect(screen, PANEL, rect, border_radius=12)
@@ -193,9 +194,10 @@ def draw_status(screen, side, status, y, fonts):
         hint, progress = "처음 가드로 회수해 다음 공격 준비", status.progress
     else:
         hint, progress = "주먹을 앞으로 뻗어 샌드백 타격", status.progress
-    base.text(screen, fonts[2], hint, (710, y + 39), MUTED)
-    pygame.draw.rect(screen, BG, (710, y + 72, 352, 5), border_radius=2)
-    pygame.draw.rect(screen, color, (710, y + 72, int(352 * max(0, min(1, progress))), 5), border_radius=2)
+    base.text(screen, fonts[2], f"타격 {hits} · 뻗기 인식 {status.extended} · 회수 {status.completed}", (710, y + 36), INK)
+    base.text(screen, fonts[2], hint, (710, y + 58), MUTED)
+    pygame.draw.rect(screen, BG, (710, y + 82, 352, 4), border_radius=2)
+    pygame.draw.rect(screen, color, (710, y + 82, int(352 * max(0, min(1, progress))), 4), border_radius=2)
 
 
 def draw_head_zones(screen, frame, target, mirror, fonts):
@@ -273,8 +275,8 @@ def render(screen, session, animation, now, fonts, arms, preview, frame, mirror,
     card(screen, pygame.Rect(862, 18, 214, 80), "왼손 · CROSS", session.hits["left"], fonts, CYAN)
     draw_stage(screen, animation, now, fonts, demo, dodge, guard, defense, started, ready)
     preview.draw(screen, frame, mirror, fresh, fonts, demo)
-    draw_status(screen, "right", arms["right"], 348, fonts)
-    draw_status(screen, "left", arms["left"], 451, fonts)
+    draw_status(screen, "right", arms["right"], 348, fonts, session.hits["right"])
+    draw_status(screen, "left", arms["left"], 451, fonts, session.hits["left"])
     draw_dodge_status(screen, dodge, fonts)
     base.text(screen, fonts[2], "SPACE: 시작  |  R: 재시작", (365, 675), MUTED)
     if notice:
@@ -368,12 +370,12 @@ def run(args):
                         defense.observe(payload)
                     elif kind == "dodge" and not awaiting_reset and fresh and now - payload.timestamp <= .5:
                         dodge_events.append(payload)
-                    elif kind == "punch" and not awaiting_reset and fresh and now - payload.timestamp <= .5:
+                    elif kind == "punch" and not awaiting_reset:
                         events.append(payload)
                 if error:
                     notice = error
                 elif not fresh and frame:
-                    notice = "영상 지연: 타격 대기 중"
+                    notice = "영상이 잠시 늦어지고 있습니다."
                 elif awaiting_reset:
                     notice = "초기화 중…"
                 arms = frame.arms if frame else empty_arms
@@ -386,7 +388,7 @@ def run(args):
                     keys = {"right": .1 <= elapsed < .45, "left": .8 <= elapsed < 1.15}
                 else:
                     keys = {"right": held[pygame.K_j], "left": held[pygame.K_f]}
-                events = keyboard.update(now, dt, keys)
+                events = [PunchDelivery(event, now) for event in keyboard.update(now, dt, keys)]
                 arms = keyboard.detector.snapshot()
                 dodge_keys = ({"left": 1.25 <= elapsed < 1.6 or 8.45 <= elapsed < 9.2, "right": 2 <= elapsed < 2.35,
                                }
@@ -401,13 +403,22 @@ def run(args):
             if start_requested and not combat_started and ready:
                 defense.start(now)
                 combat_started = True
-            for event in events:
-                if combat_started and defense.hp > 0 and session.consume(event):
+            for delivery in events:
+                event = delivery.event
+                delivered_at = time.perf_counter()
+                dispatched = dispatch_punch(session, delivery, delivered_at,
+                                            defense.started_at if combat_started else None, defense.hp)
+                if dispatched.hit:
                     animation.hit(event.side, now)
                     if sound:
                         sound.play()
                     print(json.dumps({"hit": tracking.PUNCH_TYPES[event.side], "cycle": event.cycle,
                                       "total": session.total}), flush=True)
+                elif event.phase == "extended":
+                    print(json.dumps({"punch_not_applied": tracking.PUNCH_TYPES[event.side],
+                                      "cycle": event.cycle, "reason": dispatched.reason,
+                                      "capture_age": round(delivered_at - event.timestamp, 3),
+                                      "queue_age": round(delivered_at - delivery.recognized_at, 3)}), flush=True)
             for event in dodge_events:
                 print(json.dumps({"dodge": event.side, "kind": event.kind, "start_side": event.start_side,
                                   "cycle": event.cycle}), flush=True)

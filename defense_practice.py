@@ -47,6 +47,7 @@ class DefensePractice:
     def __init__(self):
         self.enabled = True
         self.armed = False
+        self.started_at = None
         self.hp = 100
         self.blocks = self.hits = self.attack = 0
         self.evades = 0
@@ -76,6 +77,7 @@ class DefensePractice:
     def start(self, now):
         if not self.armed and self.hp > 0:
             self.armed = True
+            self.started_at = now
             self.next_at = now + self.cooldown
 
     def update(self, now):
