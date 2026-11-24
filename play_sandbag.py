@@ -18,6 +18,7 @@ from guard_detector import GuardStatus
 from defense_practice import DefensePractice, defense_sample
 from punch_delivery import PunchDelivery, dispatch_punch
 from boxing_scene import BoxingAnimation, draw_boxing_scene
+from game_audio import BackgroundMusic
 
 pygame, base = tracking.pygame, tracking.base
 BG, PANEL, INK = (12, 18, 29), (22, 32, 48), (235, 241, 249)
@@ -248,6 +249,7 @@ def run(args):
         defense.start(started)
     mirror, awaiting_reset, running = not args.no_mirror, False, True
     sound = make_sound(args.mute or args.self_test)
+    music = BackgroundMusic(disabled=args.mute or args.self_test)
     try:
         if not demo:
             worker = tracking.PunchWorker(base.model_bytes(), tracking.gesture_model_bytes(), args, publish_events=True)
@@ -263,6 +265,12 @@ def run(args):
                 elif event.type == pygame.KEYDOWN:
                     if event.key == pygame.K_m:
                         mirror = not mirror
+                    elif event.key == pygame.K_n:
+                        music.toggle()
+                    elif event.key == pygame.K_LEFTBRACKET:
+                        music.set_volume(music.volume - .05)
+                    elif event.key == pygame.K_RIGHTBRACKET:
+                        music.set_volume(music.volume + .05)
                     elif event.key == pygame.K_SPACE:
                         start_requested = True
                     elif worker and event.key == pygame.K_c:
@@ -367,7 +375,11 @@ def run(args):
                                   "opponent_punch": defense.attack_kind,
                                   "damage": result.damage, "hp": result.hp}), flush=True)
             animation.update(dt)
+            music.sync(combat_started and defense.hp > 0)
             render(screen, session, animation, now, fonts, arms, preview, frame, mirror, fresh, demo, notice, dodge, guard, defense, combat_started, ready)
+            music_label = ("음악 끔 (--mute)" if music.disabled else "음악 사용 불가" if not music.available else
+                           f"N: 음악 {'ON' if music.enabled else 'OFF'}  [ / ]: 음량 {round(music.volume * 100)}%")
+            base.text(screen, fonts[2], music_label, (710, 650), CYAN if music.enabled and music.available else MUTED)
             pygame.display.flip()
             if args.self_test and now - started >= 12 or args.duration and now - started >= args.duration:
                 running = False
@@ -376,6 +388,7 @@ def run(args):
             worker.stop_event.set()
             if worker.ident is not None:
                 worker.join(timeout=3)
+        music.close()
         pygame.quit()
     summary = {"mode": "keyboard" if demo else "camera", "hits": session.hits, "returns": session.returns,
                "total": session.total, "dodges": dodge.counts,
