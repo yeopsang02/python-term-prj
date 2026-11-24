@@ -88,11 +88,16 @@ class WorkerTests(unittest.TestCase):
                 with patch.object(experiment.base, "open_camera", return_value=(camera, frame)):
                     worker.run()
         self.assertEqual(worker.snapshot()[0].sequence, 2)
-        self.assertEqual(worker.event_queue.get_nowait(), ("reset", None))
-        self.assertEqual(worker.event_queue.get_nowait(), ("punch", first))
-        self.assertEqual(worker.event_queue.get_nowait(), ("punch", second))
-        with self.assertRaises(queue.Empty):
-            worker.event_queue.get_nowait()
+        messages = []
+        while True:
+            try:
+                messages.append(worker.event_queue.get_nowait())
+            except queue.Empty:
+                break
+        self.assertEqual([m for m in messages if m[0] != "guard"], [("reset", None), ("punch", first), ("punch", second)])
+        guards = [sample for kind, sample in messages if kind == "guard"]
+        self.assertEqual(len(guards), 2)
+        self.assertLess(guards[0].timestamp, guards[1].timestamp)
 
 
 if __name__ == "__main__":

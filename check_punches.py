@@ -20,6 +20,7 @@ import check_setup as base
 from punch_detector import BilateralPunchDetector, PunchConfig
 from punch_features import extract_observations
 from dodge_detector import DodgeDetector, head_observation
+from guard_detector import GuardStatus, guard_status
 
 cv2, mp, np, pygame = base.cv2, base.mp, base.np, base.pygame
 vision = base.vision
@@ -88,6 +89,7 @@ class ExperimentFrame:
     fps: float
     sequence: int
     dodge: object = None
+    guard: GuardStatus | None = None
 
 
 class PunchWorker(threading.Thread):
@@ -107,6 +109,7 @@ class PunchWorker(threading.Thread):
         self.lock = threading.Lock()
         self.latest, self.error, self.backend = None, "", "준비 중"
         self.frames = 0
+        self.guard_metrics = {"tracked_frames": 0, "left_frames": 0, "right_frames": 0, "guard_frames": 0}
         self.metrics = {side: {"valid_frames": 0, "fist_frames": 0, "open_frames": 0, "max_fist_score": 0.0,
                                "angle_min": 180.0, "angle_max": 0.0, "reach_min": 1.0, "reach_max": 0.0}
                         for side in ("left", "right")}
@@ -170,6 +173,11 @@ class PunchWorker(threading.Thread):
                         print(json.dumps({"control": "capture_extension", "side": side, "accepted": accepted}), flush=True)
                     height, width = rgb.shape[:2]
                     observations, hands, pose = extract_observations(pose_result, gesture_result, width, height)
+                    guard = guard_status(captured, pose, hands, observations, width, height)
+                    self.guard_metrics["tracked_frames"] += int(guard.tracked)
+                    self.guard_metrics["left_frames"] += int(guard.left)
+                    self.guard_metrics["right_frames"] += int(guard.right)
+                    self.guard_metrics["guard_frames"] += int(guard.active)
                     events = self.detector.update(captured, observations)
                     if self.publish_events:
                         for dodge_event in self.dodge_detector.update(captured, head_observation(pose, width, height)):
@@ -191,6 +199,8 @@ class PunchWorker(threading.Thread):
                         print(json.dumps({"event": event.phase, "side": event.side, "cycle": event.cycle,
                                           "punch": PUNCH_TYPES[event.side],
                                           "elapsed": round(event.timestamp - started, 3)}), flush=True)
+                    if self.publish_events:
+                        self.event_queue.put(("guard", guard))
                     if self.args.diagnostics and captured - last_diagnostic >= 1:
                         last_diagnostic = captured
                         print(json.dumps({"diagnostic": {side: {
@@ -212,7 +222,7 @@ class PunchWorker(threading.Thread):
                     with self.lock:
                         self.latest = ExperimentFrame(rgb, pose, hands, arms, captured,
                                                       (inference_end - inference_start) * 1000, fps, self.frames,
-                                                      self.dodge_detector.snapshot())
+                                                      self.dodge_detector.snapshot(), guard)
         except Exception as error:
             with self.lock:
                 self.error = str(error)
@@ -223,6 +233,7 @@ class PunchWorker(threading.Thread):
 
     def summary(self):
         return {"processed_frames": self.frames, "backend": self.backend, "error": self.error,
+                "guard_metrics": dict(self.guard_metrics),
                 "dodges": self.dodge_detector.snapshot().counts,
                 "dodge_motions": self.dodge_detector.snapshot().motions,
                 "stance": "southpaw", "extension_threshold": self.config.extension_threshold,
