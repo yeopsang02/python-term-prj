@@ -1,4 +1,4 @@
-r"""사우스포 샌드백. 실행: .\.venv\Scripts\python.exe .\play_sandbag.py"""
+r"""1인칭 복서 대련. 실행: .\.venv\Scripts\python.exe .\play_sandbag.py"""
 
 import argparse
 from array import array
@@ -17,41 +17,12 @@ from dodge_detector import DodgeDetector
 from guard_detector import GuardStatus
 from defense_practice import DefensePractice, defense_sample
 from punch_delivery import PunchDelivery, dispatch_punch
+from boxing_scene import BoxingAnimation, draw_boxing_scene
 
 pygame, base = tracking.pygame, tracking.base
 BG, PANEL, INK = (12, 18, 29), (22, 32, 48), (235, 241, 249)
 MUTED, CYAN, PINK = (137, 157, 179), (68, 222, 219), (255, 113, 148)
 SIDE_COLORS = {"left": CYAN, "right": PINK}
-
-
-class BagAnimation:
-    def __init__(self):
-        self.angle = self.velocity = 0.0
-        self.last_hit = -10.0
-        self.side = "right"
-        self.particles = []
-
-    def hit(self, side, now):
-        self.side, self.last_hit = side, now
-        self.velocity += 85 if side == "right" else -105
-        rng = random.Random(int(now * 1000))
-        for _ in range(18):
-            angle, speed = rng.uniform(0, math.tau), rng.uniform(60, 210)
-            self.particles.append([344.0, 362.0, math.cos(angle) * speed, math.sin(angle) * speed, .38])
-
-    def update(self, dt):
-        self.velocity += -38 * self.angle * dt
-        self.velocity *= math.exp(-3.8 * dt)
-        self.angle = max(-22, min(22, self.angle + self.velocity * dt))
-        remaining = []
-        for particle in self.particles:
-            particle[0] += particle[2] * dt
-            particle[1] += particle[3] * dt
-            particle[3] += 160 * dt
-            particle[4] -= dt
-            if particle[4] > 0:
-                remaining.append(particle)
-        self.particles = remaining
 
 
 def make_sound(mute):
@@ -82,7 +53,8 @@ def draw_defense_cue(screen, now, fonts, guard, defense, started, ready):
     elif defense.phase == "OVER":
         message, color = "체력 0 · R 키로 재시작", PINK
     elif defense.phase == "WINDUP":
-        message, color = "상대 공격! 가드하거나 좌우 끝으로 피하세요", PINK
+        attack = "잽" if defense.attack_kind == "jab" else "크로스"
+        message, color = f"상대 {attack}! 가드하거나 좌우 끝으로 피하세요", PINK
     elif defense.phase == "RESULT" and defense.last_result:
         message = ("DODGED!  피해 0" if defense.last_result.evaded else
                    "BLOCKED!  피해 0" if defense.last_result.blocked else "HIT!  피해 10")
@@ -99,51 +71,18 @@ def draw_defense_cue(screen, now, fonts, guard, defense, started, ready):
         pygame.draw.rect(screen, PINK, (46, 221, round(606 * progress), 3))
 
 
-def draw_stage(screen, animation, now, fonts, demo, dodge, guard, defense, started, ready):
+def draw_stage(screen, animation, now, fonts, demo, dodge, guard, defense, started, ready, arms):
     stage = pygame.Rect(24, 120, 650, 508)
     pygame.draw.rect(screen, PANEL, stage, border_radius=18)
-    for offset in range(0, 650, 50):
-        pygame.draw.line(screen, (26, 38, 55), (24 + offset, 220), (24 + offset, 600))
-    for y in range(220, 610, 50):
-        pygame.draw.line(screen, (26, 38, 55), (24, y), (674, y))
-    base.text(screen, fonts[1], "ATTACK & DEFENSE", (44, 139), INK)
+    base.text(screen, fonts[1], "FIRST PERSON · SPARRING", (44, 139), INK)
     base.text(screen, fonts[2], "키보드 데모" if demo else "오른손 JAB / 왼손 CROSS", (445, 143), CYAN)
-    pygame.draw.ellipse(screen, (10, 17, 28), (174, 543, 340, 45))
-    pygame.draw.ellipse(screen, (45, 64, 83), (184, 548, 320, 30), width=1)
-    pygame.draw.line(screen, (88, 108, 128), (263, 180), (425, 180), 6)
-    radians = math.radians(animation.angle)
-    center = (344 + math.sin(radians) * 190, 180 + math.cos(radians) * 190)
-    top = (344 + math.sin(radians) * 62, 180 + math.cos(radians) * 62)
-    for offset in (-38, 38):
-        pygame.draw.line(screen, (159, 174, 185), (344 + offset, 183), (top[0] + offset, top[1] + 10), 3)
-    bag = pygame.Surface((174, 272), pygame.SRCALPHA)
+    draw_boxing_scene(screen, animation, now, arms, dodge, guard, defense)
     age = now - animation.last_hit
-    color = (205, 67, 91) if age >= .12 else (248, 157, 170)
-    pygame.draw.rect(bag, (11, 19, 28), (8, 8, 166, 264), border_radius=37)
-    pygame.draw.rect(bag, color, (0, 0, 166, 264), border_radius=35)
-    pygame.draw.rect(bag, (161, 44, 68), (118, 19, 34, 226), border_radius=14)
-    pygame.draw.line(bag, (246, 116, 134), (19, 40), (19, 219), 3)
-    for y in (42, 206):
-        pygame.draw.rect(bag, (28, 37, 51), (1, y, 164, 26))
-    pygame.draw.rect(bag, (239, 225, 214), (46, 99, 77, 63), border_radius=7)
-    base.text(bag, fonts[1], "SF", (71, 116), (43, 45, 52))
-    rotated = pygame.transform.rotate(bag, animation.angle)
-    screen.blit(rotated, rotated.get_rect(center=(round(center[0]), round(center[1]))))
-    for x, y, vx, vy, life in animation.particles:
-        pygame.draw.line(screen, SIDE_COLORS[animation.side], (x, y), (x - vx * .025, y - vy * .025), max(1, round(life * 7)))
     if 0 <= age < .65:
         label = "JAB!" if animation.side == "right" else "CROSS!"
         base.text(screen, fonts[3], label, (54, 260 - int(age * 16)), SIDE_COLORS[animation.side])
     if dodge.last_event and 0 <= now - dodge.last_event.timestamp < .8:
         base.text(screen, fonts[1], "LEFT SAFE" if dodge.last_event.side == "left" else "RIGHT SAFE", (475, 260), CYAN)
-    if defense.phase == "WINDUP":
-        progress = max(0, min(1, 1 - (defense.impact_at - now) / defense.windup))
-        radius = round(26 + 56 * progress)
-        x, y = 344 + round(55 * (1 - progress)), 300 + round(90 * progress)
-        pygame.draw.circle(screen, (111, 33, 56), (x + 7, y + 9), radius)
-        pygame.draw.circle(screen, PINK, (x, y), radius)
-        pygame.draw.circle(screen, (255, 163, 181), (x - radius // 4, y - radius // 4), max(4, radius // 3))
-        pygame.draw.rect(screen, (41, 47, 65), (x - radius // 2, y + radius // 2, radius, 22), border_radius=5)
     pygame.draw.rect(screen, BG, (44, 556, 610, 27), border_radius=6)
     pygame.draw.rect(screen, CYAN, (46, 558, round(606 * defense.hp / 100), 23), border_radius=5)
     base.text(screen, fonts[2], f"HP {defense.hp} / 100   회피 {defense.evades}   막기 {defense.blocks}   피격 {defense.hits}", (58, 560), BG if defense.hp > 50 else INK)
@@ -193,7 +132,7 @@ def draw_status(screen, side, status, y, fonts, hits):
     elif status.state in ("EXTENDED", "RETURNING", "WAIT_GUARD"):
         hint, progress = "처음 가드로 회수해 다음 공격 준비", status.progress
     else:
-        hint, progress = "주먹을 앞으로 뻗어 샌드백 타격", status.progress
+        hint, progress = "주먹을 앞으로 뻗어 상대 타격", status.progress
     base.text(screen, fonts[2], f"타격 {hits} · 뻗기 인식 {status.extended} · 회수 {status.completed}", (710, y + 36), INK)
     base.text(screen, fonts[2], hint, (710, y + 58), MUTED)
     pygame.draw.rect(screen, BG, (710, y + 82, 352, 4), border_radius=2)
@@ -273,7 +212,7 @@ def render(screen, session, animation, now, fonts, arms, preview, frame, mirror,
     card(screen, pygame.Rect(430, 18, 194, 80), "TOTAL HITS", f"{session.total:03d}", fonts)
     card(screen, pygame.Rect(636, 18, 214, 80), "오른손 · JAB", session.hits["right"], fonts, PINK)
     card(screen, pygame.Rect(862, 18, 214, 80), "왼손 · CROSS", session.hits["left"], fonts, CYAN)
-    draw_stage(screen, animation, now, fonts, demo, dodge, guard, defense, started, ready)
+    draw_stage(screen, animation, now, fonts, demo, dodge, guard, defense, started, ready, arms)
     preview.draw(screen, frame, mirror, fresh, fonts, demo)
     draw_status(screen, "right", arms["right"], 348, fonts, session.hits["right"])
     draw_status(screen, "left", arms["left"], 451, fonts, session.hits["left"])
@@ -293,14 +232,14 @@ def run(args):
     pygame.display.init()
     pygame.font.init()
     screen = pygame.display.set_mode((1100, 700))
-    pygame.display.set_caption("Shadow Fighter | Southpaw Sandbag")
+    pygame.display.set_caption("Shadow Fighter | First Person Boxing")
     fonts = base.fonts()
     font_path = Path(os.environ.get("WINDIR", "C:/Windows")) / "Fonts" / "malgun.ttf"
     fonts.append(pygame.font.Font(str(font_path) if font_path.exists() else None, 48))
     clock, started = pygame.time.Clock(), time.perf_counter()
     demo = args.demo or args.self_test
     keyboard = KeyboardInput(started) if demo else None
-    session, animation, preview = SandbagSession(), BagAnimation(), CameraPreview()
+    session, animation, preview = SandbagSession(), BoxingAnimation(), CameraPreview()
     empty_dodge = DodgeDetector().snapshot()
     defense = DefensePractice()
     guard = GuardStatus(started, False)
@@ -329,7 +268,7 @@ def run(args):
                     elif worker and event.key == pygame.K_c:
                         worker.reset_event.set()
                         awaiting_reset = True
-                        session, animation = SandbagSession(), BagAnimation()
+                        session, animation = SandbagSession(), BoxingAnimation()
                         defense = DefensePractice()
                         combat_started = False
                     elif worker and event.key == pygame.K_b:
@@ -340,12 +279,12 @@ def run(args):
                         worker.reference_requests.put("right")
                     elif demo and event.key == pygame.K_r:
                         keyboard = KeyboardInput(now)
-                        session, animation = SandbagSession(), BagAnimation()
+                        session, animation = SandbagSession(), BoxingAnimation()
                         defense = DefensePractice()
                         combat_started = False
                     elif worker and event.key == pygame.K_r:
                         defense = DefensePractice()
-                        session, animation = SandbagSession(), BagAnimation()
+                        session, animation = SandbagSession(), BoxingAnimation()
                         combat_started = False
             frame, notice, fresh, events, dodge_events = None, "", True, [], []
             if worker:
@@ -359,7 +298,7 @@ def run(args):
                     if kind == "reset":
                         events.clear()
                         dodge_events.clear()
-                        session, animation = SandbagSession(), BagAnimation()
+                        session, animation = SandbagSession(), BoxingAnimation()
                         defense = DefensePractice()
                         combat_started = False
                         awaiting_reset = False
@@ -425,6 +364,7 @@ def run(args):
             result = defense.update(now) if combat_started else None
             if result:
                 print(json.dumps({"defense": result.outcome, "attack": result.attack,
+                                  "opponent_punch": defense.attack_kind,
                                   "damage": result.damage, "hp": result.hp}), flush=True)
             animation.update(dt)
             render(screen, session, animation, now, fonts, arms, preview, frame, mirror, fresh, demo, notice, dodge, guard, defense, combat_started, ready)
@@ -452,7 +392,7 @@ def run(args):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Southpaw sandbag: right jab, left cross")
+    parser = argparse.ArgumentParser(description="First person boxing: right jab, left cross")
     parser.add_argument("--demo", action="store_true", help="Keyboard only; no camera or models")
     parser.add_argument("--self-test", action="store_true", help="Scripted keyboard and rendering smoke test")
     parser.add_argument("--duration", type=float)

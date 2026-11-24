@@ -56,6 +56,15 @@ class DefensePractice:
         self.samples = deque(maxlen=180)
         self.last_result = None
 
+    @property
+    def attack_kind(self):
+        return "jab" if self.attack % 2 else "cross"
+
+    @property
+    def attack_side(self):
+        # 상대 복서는 정통 자세. 플레이어의 사우스포 입력 매핑과 별개다.
+        return "left" if self.attack_kind == "jab" else "right"
+
     def observe(self, sample):
         if not math.isfinite(sample.timestamp):
             return
