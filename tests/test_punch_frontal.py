@@ -42,6 +42,20 @@ class FrontalTests(unittest.TestCase):
         self.feed(GUARD, 5)
         self.assertEqual((self.arm.extended, self.arm.completed), (1, 1))
 
+    def test_relaxed_frontal_extension_counts_at_65_percent_and_returns_once(self):
+        self.teach()
+        self.feed(position(.65), 3)
+        self.assertEqual((self.arm.extended, self.arm.completed), (1, 0))
+        self.feed(position(.65), 6)
+        self.feed(GUARD, 5)
+        self.assertEqual((self.arm.extended, self.arm.completed), (1, 1))
+
+    def test_frontal_motion_below_relaxed_threshold_is_not_a_punch(self):
+        self.teach()
+        self.feed(position(.55), 3)
+        self.feed(GUARD, 5)
+        self.assertEqual((self.arm.extended, self.arm.completed), (0, 0))
+
     def test_hidden_elbow_can_teach_and_complete_cycle(self):
         hidden = replace(FULL, angle=0, reach=0, forward=0, arm_tracked=False)
         self.teach(hidden)

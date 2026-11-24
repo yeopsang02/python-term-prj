@@ -56,6 +56,20 @@ class CalibrationTests(unittest.TestCase):
         self.assertLess(FRONT_FULL.angle, 130)
         self.assertEqual((self.arm.extended, self.arm.completed), (1, 1))
 
+    def test_relaxed_arm_extension_counts_at_65_percent_and_returns_once(self):
+        self.teach()
+        self.feed(between(.65), 3)
+        self.assertEqual((self.arm.extended, self.arm.completed), (1, 0))
+        self.feed(between(.65), 6)
+        self.feed(GUARD, 5)
+        self.assertEqual((self.arm.extended, self.arm.completed), (1, 1))
+
+    def test_arm_motion_below_relaxed_threshold_is_not_a_punch(self):
+        self.teach()
+        self.feed(between(.55), 3)
+        self.feed(GUARD, 5)
+        self.assertEqual((self.arm.extended, self.arm.completed), (0, 0))
+
     def test_teaching_does_not_count_as_a_punch(self):
         self.teach()
         self.assertEqual(self.events, [])

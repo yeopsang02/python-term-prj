@@ -26,6 +26,9 @@ ROOT = Path(__file__).resolve().parent
 HAND_MODEL = ROOT / "assets" / "models" / "gesture_recognizer.task"
 HAND_URL = "https://storage.googleapis.com/mediapipe-models/gesture_recognizer/gesture_recognizer/float16/1/gesture_recognizer.task"
 HAND_SHA = "97952348cf6a6a4915c2ea1496b4b37ebabc50cbbf80571435643c455f2b0482"
+# 사용자의 사우스포 자세: 오른발·오른손이 앞, 왼손이 뒤.
+PUNCH_TYPES = {"left": "cross", "right": "jab"}
+PUNCH_LABELS = {"left": "왼손 · 크로스", "right": "오른손 · 잽"}
 STATE_TEXT = {
     "CALIBRATING": "가드 보정 중", "WAIT_GUARD": "가드로 복귀",
     "READY": "준비 완료", "EXTENDING": "뻗는 중", "EXTENDED": "뻗음",
@@ -167,6 +170,7 @@ class PunchWorker(threading.Thread):
                                 metric[name + "_max"] = max(metric[name + "_max"], getattr(observation, name))
                     for event in events:
                         print(json.dumps({"event": event.phase, "side": event.side, "cycle": event.cycle,
+                                          "punch": PUNCH_TYPES[event.side],
                                           "elapsed": round(event.timestamp - started, 3)}), flush=True)
                     if self.args.diagnostics and captured - last_diagnostic >= 1:
                         last_diagnostic = captured
@@ -199,7 +203,9 @@ class PunchWorker(threading.Thread):
 
     def summary(self):
         return {"processed_frames": self.frames, "backend": self.backend, "error": self.error,
+                "stance": "southpaw", "extension_threshold": self.config.extension_threshold,
                 "arms": {side: {"calibrated": detector.baseline is not None,
+                                 "punch": PUNCH_TYPES[side],
                                  "extended": detector.extended, "completed": detector.completed,
                                  "interrupted": detector.interrupted,
                                  "extension_reference": detector.extension_reference is not None,
@@ -230,8 +236,8 @@ def draw_arm_panel(screen, side, view, y, fonts):
     x, width = 740, 344
     color = base.CYAN if side == "left" else base.PINK
     pygame.draw.rect(screen, base.PANEL, (x, y, width, 240), border_radius=12)
-    base.text(screen, body, "왼손" if side == "left" else "오른손", (x + 14, y + 12), color)
-    base.text(screen, body, STATE_TEXT[view.state], (x + 108, y + 12), base.GREEN if view.state == "READY" else base.TEXT)
+    base.text(screen, body, PUNCH_LABELS[side], (x + 14, y + 12), color)
+    base.text(screen, body, STATE_TEXT[view.state], (x + 170, y + 12), base.GREEN if view.state == "READY" else base.TEXT)
     observation = view.observation
     fist = observation.fist_score if observation else 0
     reference_label = ("정면 주먹 기준" if view.reference_mode == "HAND_APPROACH" else
@@ -296,7 +302,7 @@ def run_preview(args, pose_content, hand_content):
             age_ms = (time.perf_counter() - frame.captured_at) * 1000 if frame else 0
             screen.fill(base.BG)
             base.text(screen, fonts[0], "양손 주먹 · 뻗기와 회수 실험", (16, 14))
-            base.text(screen, fonts[2], "가드 보정 → 1·2키로 뻗은 자세 보정 → 양손 뻗기·회수 시험", (18, 57), base.MUTED)
+            base.text(screen, fonts[2], "사우스포: 오른손 잽 · 왼손 크로스  |  가드 → 1·2키 보정 → 시험", (18, 57), base.MUTED)
             pygame.draw.rect(screen, base.PANEL, video_area)
             if frame:
                 if frame.sequence != sequence or mirror != image_mirror:

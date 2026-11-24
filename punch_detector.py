@@ -44,6 +44,7 @@ class PunchConfig:
     return_hold_seconds: float = 0.05
     reference_seconds: float = 0.6
     reference_samples: int = 5
+    extension_threshold: float = 0.60  # 개인별 끝 자세 변화량 대비 뻗기 인정 비율
 
 
 @dataclass(frozen=True)
@@ -316,8 +317,9 @@ class ArmPunchDetector:
             # 가드에서 확인한 주먹을 이 동작에 유지한다. 정면으로 뻗을 때의
             # 일시적인 손 분류 실패만으로 취소하지 않는다. 명확한 손바닥/추적 단절은 위에서 취소한다.
             self.peak = max(self.peak, score)
-            at_extension = (min(self._approach_scores(observation)) >= .70
-                            if self.reference_mode == "HAND_APPROACH" else primary >= .70 and score >= .70)
+            threshold = self.config.extension_threshold
+            at_extension = (min(self._approach_scores(observation)) >= threshold
+                            if self.reference_mode == "HAND_APPROACH" else primary >= threshold and score >= threshold)
             if now - self.started >= self.config.min_extend_seconds and at_extension:
                 self.state = "EXTENDED"
                 self.extended += 1
