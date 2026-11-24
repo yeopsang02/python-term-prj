@@ -19,6 +19,7 @@ import urllib.request
 import check_setup as base
 from punch_detector import BilateralPunchDetector, PunchConfig
 from punch_features import extract_observations
+from dodge_detector import DodgeDetector, head_observation
 
 cv2, mp, np, pygame = base.cv2, base.mp, base.np, base.pygame
 vision = base.vision
@@ -86,18 +87,23 @@ class ExperimentFrame:
     inference_ms: float
     fps: float
     sequence: int
+    dodge: object = None
 
 
 class PunchWorker(threading.Thread):
     """두 모델과 상태 머신은 같은 프레임을 순서대로 처리한다."""
 
-    def __init__(self, pose_content, hand_content, args):
+    def __init__(self, pose_content, hand_content, args, publish_events=False):
         super().__init__(name="punch-camera", daemon=True)
         self.pose_content, self.hand_content, self.args = pose_content, hand_content, args
         self.config = PunchConfig(fist_threshold=args.fist_threshold)
         self.detector = BilateralPunchDetector(self.config)
+        self.dodge_detector = DodgeDetector()
+        self.dodge_reset_event = threading.Event()
         self.stop_event, self.reset_event = threading.Event(), threading.Event()
         self.reference_requests = queue.SimpleQueue()
+        self.publish_events = publish_events
+        self.event_queue = queue.SimpleQueue()  # 화면이 최신 프레임만 읽어도 타격 이벤트는 놓치지 않는다.
         self.lock = threading.Lock()
         self.latest, self.error, self.backend = None, "", "준비 중"
         self.frames = 0
@@ -145,8 +151,16 @@ class PunchWorker(threading.Thread):
                     inference_end = time.perf_counter()
                     if self.reset_event.is_set():
                         self.detector = BilateralPunchDetector(self.config)
+                        self.dodge_detector = DodgeDetector()
                         self.reset_event.clear()
+                        if self.publish_events:
+                            self.event_queue.put(("reset", None))
                         print(json.dumps({"control": "reset_calibration"}), flush=True)
+                    if self.dodge_reset_event.is_set():
+                        self.dodge_detector = DodgeDetector()
+                        self.dodge_reset_event.clear()
+                        if self.publish_events:
+                            self.event_queue.put(("dodge_reset", None))
                     while True:
                         try:
                             side = self.reference_requests.get_nowait()
@@ -157,6 +171,9 @@ class PunchWorker(threading.Thread):
                     height, width = rgb.shape[:2]
                     observations, hands, pose = extract_observations(pose_result, gesture_result, width, height)
                     events = self.detector.update(captured, observations)
+                    if self.publish_events:
+                        for dodge_event in self.dodge_detector.update(captured, head_observation(pose, width, height)):
+                            self.event_queue.put(("dodge", dodge_event))
                     arms = self.detector.snapshot()
                     for side, observation in observations.items():
                         if observation is not None and observation.valid():
@@ -169,6 +186,8 @@ class PunchWorker(threading.Thread):
                                 metric[name + "_min"] = min(metric[name + "_min"], getattr(observation, name))
                                 metric[name + "_max"] = max(metric[name + "_max"], getattr(observation, name))
                     for event in events:
+                        if self.publish_events:
+                            self.event_queue.put(("punch", event))
                         print(json.dumps({"event": event.phase, "side": event.side, "cycle": event.cycle,
                                           "punch": PUNCH_TYPES[event.side],
                                           "elapsed": round(event.timestamp - started, 3)}), flush=True)
@@ -192,7 +211,8 @@ class PunchWorker(threading.Thread):
                     self.frames += 1
                     with self.lock:
                         self.latest = ExperimentFrame(rgb, pose, hands, arms, captured,
-                                                      (inference_end - inference_start) * 1000, fps, self.frames)
+                                                      (inference_end - inference_start) * 1000, fps, self.frames,
+                                                      self.dodge_detector.snapshot())
         except Exception as error:
             with self.lock:
                 self.error = str(error)
@@ -203,6 +223,7 @@ class PunchWorker(threading.Thread):
 
     def summary(self):
         return {"processed_frames": self.frames, "backend": self.backend, "error": self.error,
+                "dodges": self.dodge_detector.snapshot().counts,
                 "stance": "southpaw", "extension_threshold": self.config.extension_threshold,
                 "arms": {side: {"calibrated": detector.baseline is not None,
                                  "punch": PUNCH_TYPES[side],

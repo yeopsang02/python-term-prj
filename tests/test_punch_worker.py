@@ -2,11 +2,13 @@
 
 from types import SimpleNamespace as Item
 import unittest
+import queue
 from unittest.mock import MagicMock, patch
 
 import numpy as np
 
 import check_punches as experiment
+from punch_detector import PunchEvent
 
 
 class WorkerTests(unittest.TestCase):
@@ -58,6 +60,39 @@ class WorkerTests(unittest.TestCase):
         self.assertEqual(latest.sequence, 1)
         self.assertTrue(all(status.completed == 0 for status in latest.arms.values()))
         camera.release.assert_called_once()
+
+    def test_event_queue_keeps_punches_when_ui_only_reads_latest_frame(self):
+        worker = self.worker()
+        worker.publish_events = True
+        camera = MagicMock()
+        frame = np.zeros((12, 16, 3), dtype=np.uint8)
+        camera.read.return_value = (True, frame)
+        detector = MagicMock()
+        first = PunchEvent("right", "extended", 1, 1)
+        second = PunchEvent("right", "returned", 2, 1)
+
+        def update(now, observations):
+            if worker.frames == 1:
+                worker.stop_event.set()
+                return (second,)
+            return (first,)
+
+        detector.update.side_effect = update
+        detector.snapshot.return_value = {}
+        worker.detector = detector
+        worker.reset_event.set()
+        with patch.object(experiment.base, "create_landmarker") as pose, patch.object(experiment, "BilateralPunchDetector", return_value=detector):
+            pose.return_value.__enter__.return_value.detect_for_video.return_value = Item(pose_landmarks=[], pose_world_landmarks=[])
+            with patch.object(experiment, "create_gesture_recognizer") as hand:
+                hand.return_value.__enter__.return_value.recognize_for_video.return_value = Item(hand_landmarks=[], gestures=[])
+                with patch.object(experiment.base, "open_camera", return_value=(camera, frame)):
+                    worker.run()
+        self.assertEqual(worker.snapshot()[0].sequence, 2)
+        self.assertEqual(worker.event_queue.get_nowait(), ("reset", None))
+        self.assertEqual(worker.event_queue.get_nowait(), ("punch", first))
+        self.assertEqual(worker.event_queue.get_nowait(), ("punch", second))
+        with self.assertRaises(queue.Empty):
+            worker.event_queue.get_nowait()
 
 
 if __name__ == "__main__":
