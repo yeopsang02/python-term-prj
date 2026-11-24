@@ -34,6 +34,9 @@ data/recordings/
 data/results/
 assets/models/*.task
 
+# Personal face images and their local editing inputs
+assets/local/
+
 # OS temporary files
 .DS_Store
 Thumbs.db

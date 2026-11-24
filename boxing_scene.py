@@ -5,6 +5,7 @@ import math
 import random
 
 import pygame
+from opponent_face import OpponentFace
 
 
 def clamp(value):
@@ -42,6 +43,7 @@ class BoxingAnimation:
         self.side = "right"
         self.hit_times = {"left": -10.0, "right": -10.0}
         self.particles = []
+        self.face = OpponentFace()
 
     def hit(self, side, now):
         self.side, self.last_hit = side, now
@@ -116,29 +118,9 @@ def draw_ring(screen, rect, offset, now):
     pygame.draw.ellipse(screen, (23, 42, 60), (198 + offset, 515, 310, 28))
 
 
-def draw_opponent(screen, animation, pose, now, offset):
-    age = now - animation.last_hit
-    recoil = math.sin(clamp(age / .38) * math.pi) if 0 <= age < .38 else 0.0
-    direction = -1 if animation.side == "right" else 1
-    sway = math.sin(now * 2.6) * 3
-    cx, cy = 349 + offset + sway + direction * recoil * 19, 316 + recoil * 5
-    twist = (1 if pose.side == "left" else -1) * pose.extension
+def draw_default_head(screen, cx, cy, recoil):
     skin, light, shadow = (168, 105, 77), (205, 140, 101), (119, 70, 61)
     outline = (28, 25, 37)
-    # 피격 시 머리와 상체가 짧게 반동한다.
-    torso = [(cx - 63 + twist * 8, 383), (cx + 60 + twist * 8, 383),
-             (cx + 88, 425), (cx + 62, 488), (cx - 63, 488), (cx - 87, 425)]
-    pygame.draw.polygon(screen, outline, torso, 0)
-    pygame.draw.polygon(screen, skin, [(x, y + 4) for x, y in torso])
-    pygame.draw.polygon(screen, shadow, [(cx + 35, 397), (cx + 81, 424), (cx + 58, 486), (cx + 30, 486)])
-    pygame.draw.line(screen, shadow, (cx, 408), (cx, 468), 3)
-    for dx in (-1, 1):
-        pygame.draw.line(screen, light, (cx + dx * 12, 414), (cx + dx * 48, 411), 3)
-    pygame.draw.polygon(screen, (37, 91, 147), [(cx - 63, 479), (cx + 63, 479),
-                                               (cx + 79, 549), (cx - 80, 549)])
-    pygame.draw.rect(screen, (216, 224, 223), (cx - 64, 479, 128, 16), border_radius=3)
-    pygame.draw.line(screen, (20, 48, 86), (cx, 502), (cx, 548), 5)
-    limb(screen, (cx, 368), (cx, 390), 39, skin)
     pygame.draw.ellipse(screen, outline, (cx - 49, cy - 60, 98, 120))
     pygame.draw.ellipse(screen, skin, (cx - 45, cy - 56, 90, 110))
     pygame.draw.ellipse(screen, light, (cx - 35, cy - 44, 58, 80))
@@ -156,6 +138,32 @@ def draw_opponent(screen, animation, pose, now, offset):
     pygame.draw.line(screen, shadow, (cx + 2, cy + 2), (cx - 4, cy + 19), 4)
     pygame.draw.line(screen, outline, (cx - 14, cy + 31), (cx + 14, cy + 31), 4)
     pygame.draw.line(screen, light, (cx - 9, cy + 37), (cx + 10, cy + 37), 2)
+
+
+def draw_opponent(screen, animation, pose, now, offset):
+    age = now - animation.last_hit
+    recoil = math.sin(clamp(age / .38) * math.pi) if 0 <= age < .38 else 0.0
+    direction = -1 if animation.side == "right" else 1
+    sway = math.sin(now * 2.6) * 3
+    cx, cy = 349 + offset + sway + direction * recoil * 19, 316 + recoil * 5
+    twist = (1 if pose.side == "left" else -1) * pose.extension
+    skin, light, shadow = (168, 105, 77), (205, 140, 101), (119, 70, 61)
+    outline = (28, 25, 37)
+    torso = [(cx - 63 + twist * 8, 383), (cx + 60 + twist * 8, 383),
+             (cx + 88, 425), (cx + 62, 488), (cx - 63, 488), (cx - 87, 425)]
+    pygame.draw.polygon(screen, outline, torso, 0)
+    pygame.draw.polygon(screen, skin, [(x, y + 4) for x, y in torso])
+    pygame.draw.polygon(screen, shadow, [(cx + 35, 397), (cx + 81, 424), (cx + 58, 486), (cx + 30, 486)])
+    pygame.draw.line(screen, shadow, (cx, 408), (cx, 468), 3)
+    for dx in (-1, 1):
+        pygame.draw.line(screen, light, (cx + dx * 12, 414), (cx + dx * 48, 411), 3)
+    pygame.draw.polygon(screen, (37, 91, 147), [(cx - 63, 479), (cx + 63, 479),
+                                               (cx + 79, 549), (cx - 80, 549)])
+    pygame.draw.rect(screen, (216, 224, 223), (cx - 64, 479, 128, 16), border_radius=3)
+    pygame.draw.line(screen, (20, 48, 86), (cx, 502), (cx, 548), 5)
+    limb(screen, (cx, 368), (cx, 390), 39, skin)
+    if not animation.face.draw(screen, cx, cy, direction * recoil * 8):
+        draw_default_head(screen, cx, cy, recoil)
     attacking = None
     # 상대의 해부학적 왼손은 화면 오른쪽. 정통 자세의 왼손 잽·오른손 크로스.
     for side, sign in (("right", -1), ("left", 1)):
