@@ -55,10 +55,12 @@ def draw_defense_cue(screen, now, fonts, guard, defense, started, ready):
         message, color = "체력 0 · R 키로 재시작", PINK
     elif defense.phase == "WINDUP":
         attack = "잽" if defense.attack_kind == "jab" else "크로스"
-        message, color = f"상대 {attack}! 가드하거나 좌우 끝으로 피하세요", PINK
+        direction = "← 왼쪽" if defense.required_evade_side == "left" else "오른쪽 →"
+        message, color = f"상대 {attack}! {direction} 회피 / 중앙에서는 가드", PINK
     elif defense.phase == "RESULT" and defense.last_result:
         message = ("DODGED!  피해 0" if defense.last_result.evaded else
-                   "BLOCKED!  피해 0" if defense.last_result.blocked else "HIT!  피해 10")
+                   "BLOCKED!  피해 0" if defense.last_result.blocked else
+                   "WRONG WAY! 반대 방향 · 피해 10" if defense.last_result.wrong_direction else "HIT!  피해 10")
         color = CYAN if defense.last_result.damage == 0 else PINK
     elif not guard.tracked:
         message = "머리와 양쪽 어깨를 화면에 보여주세요"
@@ -83,20 +85,22 @@ def draw_stage(screen, animation, now, fonts, demo, dodge, guard, defense, start
         label = "JAB!" if animation.side == "right" else "CROSS!"
         base.text(screen, fonts[3], label, (54, 260 - int(age * 16)), SIDE_COLORS[animation.side])
     if dodge.weaving:
-        base.text(screen, fonts[1], "WEAVING...", (460, 260), CYAN)
+        label = "WEAVING →" if dodge.weave_origin == "left" else "← WEAVING"
+        base.text(screen, fonts[1], label, (460, 260), CYAN)
     elif dodge.last_event and 0 <= now - dodge.last_event.timestamp < .8:
         event = dodge.last_event
         label = ("WEAVE L>R" if event.start_side == "left" else "WEAVE R>L") if event.kind == "weave" else (
-            "LEFT SAFE" if event.side == "left" else "RIGHT SAFE")
+            "MOVE LEFT" if event.side == "left" else "MOVE RIGHT")
         base.text(screen, fonts[1], label, (460, 260), CYAN)
     pygame.draw.rect(screen, BG, (44, 556, 610, 27), border_radius=6)
     pygame.draw.rect(screen, CYAN, (46, 558, round(606 * defense.hp / 100), 23), border_radius=5)
     base.text(screen, fonts[2], f"HP {defense.hp} / 100   회피 {defense.evades}   막기 {defense.blocks}   피격 {defense.hits}", (58, 560), BG if defense.hp > 50 else INK)
-    status = "GUARD ON" if guard.active else "GUARD OPEN" if guard.tracked else "TRACKING WAIT"
-    base.text(screen, fonts[2], status, (44, 598), CYAN if guard.active else PINK)
-    evading = defense_sample(guard, dodge).evading
-    base.text(screen, fonts[2], "회피 중" if evading else "회피 대기", (210, 598), CYAN if evading else MUTED)
-    base.text(screen, fonts[2], "공격 도착 순간: 회피 → 가드 → 피격", (325, 598), MUTED)
+    sample = defense_sample(guard, dodge)
+    status = "회피 중 가드 무효" if sample.evading else "GUARD ON" if guard.active else "GUARD OPEN" if guard.tracked else "TRACKING WAIT"
+    base.text(screen, fonts[2], status, (44, 598), CYAN if guard.active and not sample.evading else PINK)
+    action = ("← 왼쪽 회피" if sample.evade_side == "left" else "오른쪽 회피 →") if sample.evading else "회피 대기"
+    base.text(screen, fonts[2], action, (210, 598), CYAN if sample.evading else MUTED)
+    base.text(screen, fonts[2], "주먹과 같은 화면 방향으로 회피", (350, 598), MUTED)
     draw_defense_cue(screen, now, fonts, guard, defense, started, ready)
 
 
@@ -385,6 +389,8 @@ def run(args):
             if result:
                 print(json.dumps({"defense": result.outcome, "attack": result.attack,
                                   "opponent_punch": defense.attack_kind,
+                                  "evade_side": result.evade_side, "required_side": result.required_side,
+                                  "wrong_direction": result.wrong_direction,
                                   "damage": result.damage, "hp": result.hp}), flush=True)
             animation.update(dt)
             music.sync(combat_started and defense.hp > 0)

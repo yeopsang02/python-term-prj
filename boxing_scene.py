@@ -24,6 +24,26 @@ class AttackPose:
     preparation: float = 0.0
 
 
+@dataclass(frozen=True)
+class WeaveViewPose:
+    hand_x: float = 0.0
+    hand_y: float = 0.0
+    world_y: float = 0.0
+    roll: float = 0.0
+
+
+def weave_view_pose(dodge):
+    """실제 위빙 진행에 맞춘 작은 U자 곡선. 판정 상태를 바꾸지 않는다."""
+    if not dodge.tracked or dodge.calibration < 1 or not dodge.weaving or dodge.weave_origin not in ("left", "right"):
+        return WeaveViewPose()
+    origin_sign = 1 if dodge.weave_origin == "left" else -1
+    progress = clamp((dodge.threshold - dodge.offset * origin_sign) / (2 * dodge.threshold))
+    wave = math.sin(math.pi * progress)
+    depth = clamp(dodge.vertical / .22)
+    return WeaveViewPose(origin_sign * 14 * wave, 12 * wave * depth,
+                         -7 * wave * depth, origin_sign * 3.5 * wave)
+
+
 def opponent_pose(defense, now):
     """예고 마지막 0.35초에 뻗어 피해 판정 시각에 최대 크기에 도달한다."""
     extension = preparation = 0.0
@@ -44,6 +64,18 @@ class BoxingAnimation:
         self.hit_times = {"left": -10.0, "right": -10.0}
         self.particles = []
         self.face = OpponentFace()
+        self.world_surface = None
+        self.view = WeaveViewPose()
+        self.view_at = None
+
+    def view_pose(self, dodge, now):
+        target = weave_view_pose(dodge)
+        dt = 1 / 60 if self.view_at is None else max(0, min(.1, now - self.view_at))
+        alpha = 1 - math.exp(-dt / .08)
+        self.view = WeaveViewPose(*(getattr(self.view, field) + alpha * (getattr(target, field) - getattr(self.view, field))
+                                   for field in ("hand_x", "hand_y", "world_y", "roll")))
+        self.view_at = now
+        return self.view
 
     def hit(self, side, now):
         self.side, self.last_hit = side, now
@@ -191,25 +223,39 @@ def draw_boxing_scene(screen, animation, now, arms, dodge, guard, defense):
         offset = 28 if dodge.active and dodge.state == "LEFT" else -28 if dodge.active and dodge.state == "RIGHT" else 0
         if dodge.weaving:
             offset = 28 * max(-1, min(1, dodge.offset / dodge.threshold))
+        motion = animation.view_pose(dodge, now)
+        view_y = round(motion.world_y)
         pose = opponent_pose(defense, now)
-        draw_ring(screen, rect, offset, now)
-        incoming = draw_opponent(screen, animation, pose, now, offset)
+        if animation.world_surface is None or animation.world_surface.get_size() != screen.get_size():
+            animation.world_surface = pygame.Surface(screen.get_size(), pygame.SRCALPHA)
+        world = animation.world_surface
+        # 넉넉한 가장자리를 그려 시점이 위아래로 움직여도 빈 틈이 보이지 않는다.
+        world.set_clip(rect.inflate(0, 40))
+        draw_ring(world, rect.inflate(0, 40), offset, now)
+        incoming = draw_opponent(world, animation, pose, now, offset)
+        screen.blit(world, (0, view_y))
         # 플레이어 글러브는 해부학적 실제 좌우를 그대로 화면에 표시한다.
         for side, sign, color in (("left", -1, (49, 184, 188)), ("right", 1, (226, 89, 132))):
             extension = animation.extension(side, arms[side], now)
-            rest = (349 + sign * (164 if not guard.active else 97), 521 if not guard.active else 446)
-            target = (349 + sign * 24 + offset, 321)
+            # 회피 중에는 실제 양손 자세가 가드여도 게임 가드 모션은 표시하지 않는다.
+            guarding = guard.active and not dodge.active
+            rest = (349 + sign * (164 if not guarding else 97) + motion.hand_x,
+                    (521 if not guarding else 446) + motion.hand_y)
+            target = (349 + sign * 24 + offset, 321 + view_y)
             center = mix(rest, target, extension)
             if side == "left":
                 center = (center[0] - 22 * math.sin(extension * math.pi), center[1])
-            wrist = (349 + sign * 219, 620)
+            wrist = (349 + sign * 219 + motion.hand_x, 620 + motion.hand_y)
             limb(screen, wrist, (center[0], center[1] + 40), 56 - 20 * extension, (172, 126, 99))
-            glove(screen, center, 105 - 42 * extension, color, -sign * (14 - 10 * extension))
+            glove(screen, center, 105 - 42 * extension, color,
+                  -sign * (14 - 10 * extension) + motion.roll * (1 - extension))
         if incoming:
-            glove(screen, *incoming[:2], (236, 84, 70), incoming[2])
+            center, size, tilt = incoming
+            glove(screen, (center[0], center[1] + view_y), size, (236, 84, 70), tilt)
         for x, y, vx, vy, life in animation.particles:
             color = (255, 210, 137) if animation.side == "right" else (123, 248, 235)
-            pygame.draw.line(screen, color, (x + offset, y), (x + offset - vx * .035, y - vy * .035), max(1, round(life * 12)))
+            pygame.draw.line(screen, color, (x + offset, y + view_y),
+                             (x + offset - vx * .035, y + view_y - vy * .035), max(1, round(life * 12)))
         result = defense.last_result
         if result is not None and defense.phase in ("RESULT", "OVER"):
             age = now - (defense.result_until - .8)

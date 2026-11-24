@@ -1,4 +1,4 @@
-"""공격 도착 순간의 동일 프레임에서 회피→가드→피격을 한 번만 판정한다."""
+"""공격 도착 순간의 방향 회피와 가드를 판정한다. 회피 중 가드는 무효다."""
 
 from collections import deque
 from dataclasses import dataclass
@@ -11,6 +11,7 @@ class DefenseSample:
     tracked: bool
     guarding: bool
     evading: bool = False
+    evade_side: str | None = None  # 플레이어 기준 방향. 위빙은 도착하려는 쪽.
 
     @property
     def active(self):
@@ -21,7 +22,13 @@ def defense_sample(guard, dodge):
     """동작 완료 이벤트 대신 같은 촬영 시점의 현재 방어 상태를 묶는다."""
     tracked = guard.tracked and dodge.tracked and dodge.calibration >= 1
     evading = tracked and (dodge.state in ("LEFT", "RIGHT") or dodge.weaving) and dodge.active
-    return DefenseSample(guard.timestamp, tracked, tracked and guard.active, evading)
+    side = None
+    if evading:
+        if dodge.weaving and dodge.weave_origin in ("left", "right"):
+            side = "right" if dodge.weave_origin == "left" else "left"
+        elif dodge.state in ("LEFT", "RIGHT"):
+            side = dodge.state.lower()
+    return DefenseSample(guard.timestamp, tracked, tracked and guard.active, evading, side)
 
 
 @dataclass(frozen=True)
@@ -32,6 +39,9 @@ class DefenseResult:
     damage: int
     hp: int
     evaded: bool = False
+    evade_side: str | None = None
+    required_side: str | None = None
+    wrong_direction: bool = False
 
     @property
     def outcome(self):
@@ -64,6 +74,11 @@ class DefensePractice:
     def attack_side(self):
         # 상대 복서는 정통 자세. 플레이어의 사우스포 입력 매핑과 별개다.
         return "left" if self.attack_kind == "jab" else "right"
+
+    @property
+    def required_evade_side(self):
+        # 마주 보는 상대의 실제 왼손은 플레이어 화면 오른쪽에 있다.
+        return "right" if self.attack_side == "left" else "left"
 
     def observe(self, sample):
         if not math.isfinite(sample.timestamp):
@@ -118,14 +133,20 @@ class DefensePractice:
             if sample is None or not sample.tracked or self.impact_at - sample.timestamp > self.history_age:
                 self.cancel()
                 return None
-            evaded = bool(getattr(sample, "evading", False))
-            blocked = sample.active and not evaded
+            attempting = bool(getattr(sample, "evading", False))
+            side = getattr(sample, "evade_side", None)
+            evaded = attempting and side == self.required_evade_side
+            wrong_direction = attempting and not evaded
+            # 회피 중 가드는 무효다. 잘못된 방향이면 가드와 겹쳐도 피격된다.
+            blocked = sample.active and not attempting
             damage = 0 if evaded or blocked else 10
             self.hp = max(0, self.hp - damage)
             self.blocks += int(blocked)
             self.evades += int(evaded)
             self.hits += int(damage > 0)
-            self.last_result = DefenseResult(self.attack, self.impact_at, blocked, damage, self.hp, evaded)
+            self.last_result = DefenseResult(self.attack, self.impact_at, blocked, damage, self.hp,
+                                             evaded, side if attempting else None,
+                                             self.required_evade_side, wrong_direction)
             self.phase = "RESULT" if self.hp else "OVER"
             self.result_until = now + .8
             return self.last_result

@@ -17,7 +17,8 @@ class CombinedDefenseTests(unittest.TestCase):
         self.assertEqual(self.game.impact_at, 4)
 
     def at(self, now, guard=False, evade=False):
-        self.game.observe(DefenseSample(now, True, guard, evade))
+        self.game.observe(DefenseSample(now, True, guard, evade,
+                                       self.game.required_evade_side if evade else None))
         return self.game.update(now)
 
     def test_evasion_at_impact_prevents_all_damage(self):
@@ -86,7 +87,7 @@ class SameFrameStateTests(unittest.TestCase):
         for index in range(111):
             now = index * .05
             low = impact - .45 <= now <= impact + .2
-            completed.extend(detector.update(now, HeadObservation(388 if low else 320, 200, y=200)))
+            completed.extend(detector.update(now, HeadObservation(252 if low else 320, 200, y=200)))
             game.observe(defense_sample(GuardStatus(now, True), detector.snapshot()))
             if index == 20:
                 game.start(now)
@@ -94,11 +95,11 @@ class SameFrameStateTests(unittest.TestCase):
                 current = game.update(now)
                 if current:
                     result = current
-                    self.assertEqual([e.side for e in completed], ["left"])
+                    self.assertEqual([e.side for e in completed], ["right"])
         self.assertIsNotNone(result)
         self.assertEqual(result.outcome, "dodged")
 
-    def test_holding_one_edge_can_avoid_multiple_attacks_with_one_entry_count(self):
+    def test_holding_one_edge_only_avoids_matching_screen_side_attacks(self):
         detector, game, results, entries = DodgeDetector(), DefensePractice(), [], []
         for index in range(221):
             now = index * .05
@@ -110,9 +111,9 @@ class SameFrameStateTests(unittest.TestCase):
                 result = game.update(now)
                 if result:
                     results.append(result.outcome)
-        self.assertEqual(results, ["dodged", "dodged"])
+        self.assertEqual(results, ["hit", "dodged"])
         self.assertEqual(len(entries), 1)
-        self.assertEqual((game.hp, game.evades), (100, 2))
+        self.assertEqual((game.hp, game.evades), (90, 1))
 
 
 if __name__ == "__main__":
