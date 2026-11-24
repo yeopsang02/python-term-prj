@@ -38,6 +38,7 @@ STATE_TEXT = {
     "READY": "준비 완료", "EXTENDING": "뻗는 중", "EXTENDED": "뻗음",
     "RETURNING": "회수 중",
     "NEEDS_EXTENSION": "뻗기 보정 필요",
+    "PREPARING_EXTENSION": "보정 준비 중",
     "CAPTURING_EXTENSION": "뻗기 보정 중",
 }
 HAND_CONNECTIONS = ((0, 1), (1, 2), (2, 3), (3, 4), (0, 5), (5, 6), (6, 7), (7, 8),
@@ -169,11 +170,12 @@ class PunchWorker(threading.Thread):
                             self.event_queue.put(("dodge_reset", None))
                     while True:
                         try:
-                            side = self.reference_requests.get_nowait()
+                            side, requested_at = self.reference_requests.get_nowait()
                         except queue.Empty:
                             break
-                        accepted = self.detector.arms[side].request_extension_reference()
-                        print(json.dumps({"control": "capture_extension", "side": side, "accepted": accepted}), flush=True)
+                        accepted = self.detector.arms[side].prepare_extension_reference(requested_at)
+                        print(json.dumps({"control": "prepare_extension", "side": side, "accepted": accepted,
+                                          "delay": self.config.reference_delay_seconds}), flush=True)
                     height, width = rgb.shape[:2]
                     observations, hands, pose = extract_observations(pose_result, gesture_result, width, height)
                     guard = guard_status(captured, pose, hands, observations, width, height)
@@ -287,6 +289,7 @@ def draw_arm_panel(screen, side, view, y, fonts):
         detail = f"{source} / 진행 {min(100, view.progress * 100):.0f}%"
     base.text(screen, small, detail, (x + 14, y + 77), base.MUTED)
     progress = (view.calibration if view.state == "CALIBRATING" else
+                1 - view.prepare_remaining if view.state == "PREPARING_EXTENSION" else
                 view.capture_progress if view.state == "CAPTURING_EXTENSION" else min(1, view.progress))
     pygame.draw.rect(screen, base.BG, (x + 14, y + 112, width - 28, 12), border_radius=4)
     pygame.draw.rect(screen, color, (x + 14, y + 112, int((width - 28) * progress), 12), border_radius=4)
@@ -294,7 +297,9 @@ def draw_arm_panel(screen, side, view, y, fonts):
     if view.state == "CALIBRATING":
         message = "팔을 접고 주먹 가드를 1초간 유지"
     elif view.state == "NEEDS_EXTENSION":
-        message = f"[{1 if side == 'left' else 2}]키를 누르고 이 팔을 뻗어 유지하세요"
+        message = f"[{1 if side == 'left' else 2}]키를 누르면 1초 뒤 끝 자세 보정"
+    elif view.state == "PREPARING_EXTENSION":
+        message = f"{view.prepare_remaining:.1f}초 뒤 시작 · 이 팔을 뻗으세요"
     elif view.state == "CAPTURING_EXTENSION":
         message = "뻗은 자세 유지 중… 보정 후 가드로 회수"
     elif view.state == "EXTENDED":
@@ -330,9 +335,9 @@ def run_preview(args, pose_content, hand_content):
                 elif event.type == pygame.KEYDOWN and event.key == pygame.K_c:
                     worker.reset_event.set()
                 elif event.type == pygame.KEYDOWN and event.key in (pygame.K_1, pygame.K_KP1):
-                    worker.reference_requests.put("left")
+                    worker.reference_requests.put(("left", time.perf_counter()))
                 elif event.type == pygame.KEYDOWN and event.key in (pygame.K_2, pygame.K_KP2):
-                    worker.reference_requests.put("right")
+                    worker.reference_requests.put(("right", time.perf_counter()))
             if args.duration is not None and time.perf_counter() - started >= args.duration:
                 running = False
             frame, error = worker.snapshot()

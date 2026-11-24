@@ -61,6 +61,31 @@ class WorkerTests(unittest.TestCase):
         self.assertTrue(all(status.completed == 0 for status in latest.arms.values()))
         camera.release.assert_called_once()
 
+    def test_reference_queue_preserves_the_original_button_time(self):
+        worker = self.worker()
+        worker.reference_requests.put(("right", 123.0))
+        arm = MagicMock()
+        arm.prepare_extension_reference.return_value = True
+        detector = MagicMock()
+        detector.arms = {"right": arm}
+        detector.update.return_value = ()
+        detector.snapshot.return_value = {}
+        worker.detector = detector
+        camera = MagicMock()
+        frame = np.zeros((12, 16, 3), dtype=np.uint8)
+
+        def detect(image, timestamp):
+            worker.stop_event.set()
+            return Item(hand_landmarks=[], gestures=[])
+
+        with patch.object(experiment.base, "create_landmarker") as pose, patch.object(experiment, "create_gesture_recognizer") as hand:
+            pose.return_value.__enter__.return_value.detect_for_video.return_value = Item(pose_landmarks=[], pose_world_landmarks=[])
+            hand.return_value.__enter__.return_value.recognize_for_video.side_effect = detect
+            with patch.object(experiment.base, "open_camera", return_value=(camera, frame)):
+                worker.run()
+        arm.prepare_extension_reference.assert_called_once_with(123.0)
+        self.assertEqual(worker.error, "")
+
     def test_event_queue_keeps_punches_when_ui_only_reads_latest_frame(self):
         worker = self.worker()
         worker.publish_events = True

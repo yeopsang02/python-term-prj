@@ -137,7 +137,9 @@ def draw_status(screen, side, status, y, fonts, hits):
     if status.state == "CALIBRATING":
         hint, progress = "주먹을 쥐고 가드에서 1초 유지", status.calibration
     elif status.state == "NEEDS_EXTENSION":
-        hint, progress = f"[{1 if side == 'left' else 2}] 누르고 이 팔을 뻗어 유지", 0
+        hint, progress = f"[{1 if side == 'left' else 2}] 누르면 1초 뒤 보정 시작", 0
+    elif status.state == "PREPARING_EXTENSION":
+        hint, progress = f"{status.prepare_remaining:.1f}초 뒤 시작 · 이 팔을 뻗으세요", 1 - status.prepare_remaining
     elif status.state == "CAPTURING_EXTENSION":
         hint, progress = "보정 중: 뻗은 자세를 유지하세요", status.capture_progress
     elif status.state in ("EXTENDED", "RETURNING", "WAIT_GUARD"):
@@ -298,9 +300,9 @@ def run(args):
                     elif worker and event.key == pygame.K_b:
                         worker.dodge_reset_event.set()
                     elif worker and event.key in (pygame.K_1, pygame.K_KP1):
-                        worker.reference_requests.put("left")
+                        worker.reference_requests.put(("left", time.perf_counter()))
                     elif worker and event.key in (pygame.K_2, pygame.K_KP2):
-                        worker.reference_requests.put("right")
+                        worker.reference_requests.put(("right", time.perf_counter()))
                     elif demo and event.key == pygame.K_r:
                         keyboard = KeyboardInput(now)
                         session, animation = SandbagSession(), BoxingAnimation()

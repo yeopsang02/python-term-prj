@@ -45,6 +45,7 @@ class PunchConfig:
     reference_seconds: float = 0.6
     reference_samples: int = 5
     extension_threshold: float = 0.60  # 개인별 끝 자세 변화량 대비 뻗기 인정 비율
+    reference_delay_seconds: float = 1.0
 
 
 @dataclass(frozen=True)
@@ -68,6 +69,7 @@ class ArmStatus:
     reference_ready: bool = False
     capture_progress: float = 0.0
     reference_mode: str = ""
+    prepare_remaining: float = 0.0
 
 
 class ArmPunchDetector:
@@ -81,6 +83,7 @@ class ArmPunchDetector:
         self.baseline = None
         self.extension_reference = None
         self.reference_mode = ""
+        self.reference_due = None
         self.samples = deque()
         self.reference_samples = deque()
         self.extended = self.completed = self.interrupted = self.cycle = 0
@@ -100,9 +103,13 @@ class ArmPunchDetector:
         capture = 0.0
         if self.reference_samples:
             capture = min(1.0, (self.reference_samples[-1][0] - self.reference_samples[0][0]) / self.config.reference_seconds)
+        remaining = 0.0
+        if self.reference_due is not None:
+            current = self.last_call if self.last_call is not None else self.reference_due - self.config.reference_delay_seconds
+            remaining = max(0.0, min(self.config.reference_delay_seconds, self.reference_due - current))
         return ArmStatus(self.state, self.extended, self.completed, self.interrupted,
                          self.progress, calibration, self.observation, self.last_event,
-                         self.extension_reference is not None, capture, self.reference_mode)
+                         self.extension_reference is not None, capture, self.reference_mode, remaining)
 
     def _cancel(self, reason="팔 추적 끊김"):
         if self.state in ("EXTENDING", "EXTENDED", "RETURNING"):
@@ -111,6 +118,7 @@ class ArmPunchDetector:
         self.state = ("CALIBRATING" if self.baseline is None else
                       "NEEDS_EXTENSION" if self.extension_reference is None else "WAIT_GUARD")
         self.started = self.guard_since = self.return_since = None
+        self.reference_due = None
         self.previous_progress = self.previous_primary = self.progress = self.peak = 0.0
         self.reference_samples.clear()
 
@@ -160,6 +168,17 @@ class ArmPunchDetector:
         self.reference_samples.clear()
         self.state = "CAPTURING_EXTENSION"
         self.last_event = "뻗은 자세를 그대로 유지하세요"
+        return True
+
+    def prepare_extension_reference(self, requested_at):
+        """키 입력 시각부터 준비 시간을 주고 이후 촬영된 자세만 보정한다."""
+        if not math.isfinite(requested_at):
+            raise ValueError("timestamp must be finite")
+        if not self.request_extension_reference():
+            return False
+        self.reference_due = requested_at + self.config.reference_delay_seconds
+        self.state = "PREPARING_EXTENSION"
+        self.last_event = "1초 뒤 보정 시작. 팔을 앞으로 뻗으세요"
         return True
 
     def _capture_reference(self, now, observation):
@@ -251,6 +270,13 @@ class ArmPunchDetector:
         if self.last_call is not None and now <= self.last_call:
             return ()  # 같은 영상 프레임을 UI가 다시 읽어도 처리하지 않는다.
         self.last_call = now
+        if self.state == "PREPARING_EXTENSION":
+            self.observation = observation if observation is not None and observation.valid() else None
+            if now < self.reference_due:
+                return ()  # 준비 중 이동이나 손 추적 누락은 보정에 섞지 않는다.
+            self.reference_due = None
+            self.state, self.last_event = "CAPTURING_EXTENSION", "보정 시작. 뻗은 자세를 유지하세요"
+            self.last_valid = self.last_fist = None
         missing_mode_input = observation is not None and self.extension_reference is not None and (
             self.reference_mode == "HAND_APPROACH" and (observation.hand_scale <= 0 or observation.hand_extent <= 0)
             or self.reference_mode == "ARM_RANGE" and not observation.arm_tracked)
