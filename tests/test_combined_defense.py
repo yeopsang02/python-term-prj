@@ -58,34 +58,34 @@ class CombinedDefenseTests(unittest.TestCase):
 class SameFrameStateTests(unittest.TestCase):
     def setUp(self):
         self.guard = GuardStatus(10, True, False, False)
-        self.low = DodgeStatus("LOW", .22, 1, {"left": 0, "right": 0}, True, .25, True)
+        self.side = DodgeStatus("LEFT", .32, 1, {"left": 0, "right": 0}, True, 0, True)
 
-    def test_low_posture_protects_before_any_completed_motion_event(self):
-        sample = defense_sample(self.guard, self.low)
+    def test_confirmed_side_position_protects_without_vertical_motion(self):
+        sample = defense_sample(self.guard, self.side)
         self.assertTrue(sample.evading)
-        self.assertIsNone(self.low.last_event)
+        self.assertIsNone(self.side.last_event)
         self.assertEqual(sample.timestamp, self.guard.timestamp)
 
     def test_completed_duck_or_weave_is_not_current_evasion(self):
-        recovered = replace(self.low, state="RECOVER", vertical=0, active=False,
-                            last_event=DodgeEvent("left", 9.9, 1, "weave", "right"))
+        recovered = replace(self.side, state="CENTER", offset=0, active=False,
+                            last_event=DodgeEvent("left", 9.9, 1))
         self.assertFalse(defense_sample(self.guard, recovered).evading)
 
-    def test_timed_out_low_pose_does_not_keep_protecting(self):
-        self.assertFalse(defense_sample(self.guard, replace(self.low, state="WAIT_CENTER")).evading)
+    def test_state_without_confirmed_side_is_not_evasion(self):
+        self.assertFalse(defense_sample(self.guard, replace(self.side, state="CENTER")).evading)
 
     def test_missing_or_uncalibrated_head_is_not_evasion(self):
-        for status in (replace(self.low, tracked=False), replace(self.low, calibration=0)):
+        for status in (replace(self.side, tracked=False), replace(self.side, calibration=0)):
             sample = defense_sample(self.guard, status)
             self.assertFalse(sample.tracked)
             self.assertFalse(sample.evading)
 
-    def test_real_motion_detector_evades_before_duck_completion(self):
+    def test_real_position_detector_evades_while_head_is_at_side(self):
         detector, game, completed, result = DodgeDetector(), DefensePractice(), [], None
         for index in range(111):
             now = index * .05
             low = 4.55 <= now <= 5.2
-            completed.extend(detector.update(now, HeadObservation(364 if low else 320, 200, y=248 if low else 200)))
+            completed.extend(detector.update(now, HeadObservation(388 if low else 320, 200, y=200)))
             game.observe(defense_sample(GuardStatus(now, True), detector.snapshot()))
             if index == 20:
                 game.start(now)
@@ -93,9 +93,25 @@ class SameFrameStateTests(unittest.TestCase):
                 current = game.update(now)
                 if current:
                     result = current
-                    self.assertEqual(completed, [])
+                    self.assertEqual([e.side for e in completed], ["left"])
         self.assertIsNotNone(result)
         self.assertEqual(result.outcome, "dodged")
+
+    def test_holding_one_edge_can_avoid_multiple_attacks_with_one_entry_count(self):
+        detector, game, results, entries = DodgeDetector(), DefensePractice(), [], []
+        for index in range(221):
+            now = index * .05
+            entries.extend(detector.update(now, HeadObservation(388 if now >= 1 else 320, 200, y=200)))
+            game.observe(defense_sample(GuardStatus(now, True), detector.snapshot()))
+            if index == 20:
+                game.start(now)
+            if index >= 20:
+                result = game.update(now)
+                if result:
+                    results.append(result.outcome)
+        self.assertEqual(results, ["dodged", "dodged"])
+        self.assertEqual(len(entries), 1)
+        self.assertEqual((game.hp, game.evades), (100, 2))
 
 
 if __name__ == "__main__":

@@ -20,7 +20,7 @@ class DefenseSample:
 def defense_sample(guard, dodge):
     """동작 완료 이벤트 대신 같은 촬영 시점의 현재 방어 상태를 묶는다."""
     tracked = guard.tracked and dodge.tracked and dodge.calibration >= 1
-    evading = tracked and dodge.state == "LOW" and dodge.active
+    evading = tracked and dodge.state in ("LEFT", "RIGHT") and dodge.active
     return DefenseSample(guard.timestamp, tracked, tracked and guard.active, evading)
 
 
