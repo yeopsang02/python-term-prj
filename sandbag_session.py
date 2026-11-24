@@ -71,6 +71,7 @@ class KeyboardInput:
         target = direction * .38
         step = dt * 3
         self.head_offset += max(-step, min(step, target - self.head_offset))
-        self.head_drop = 0.0
+        target_drop = .22 if held.get("down", False) else 0.0
+        self.head_drop += max(-step, min(step, target_drop - self.head_drop))
         return self.dodge_detector.update(now, HeadObservation(320 + self.head_offset * 200, 200,
                                                               y=200 + self.head_drop * 200))

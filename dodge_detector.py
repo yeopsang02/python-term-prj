@@ -1,4 +1,4 @@
-"""보정한 머리 중심의 가로 위치로 중앙·좌우 회피 구간을 판단한다."""
+"""넓은 좌우 위치 회피에 낮은 중앙 통과를 연결해 위빙을 판단한다."""
 
 from collections import deque
 from dataclasses import dataclass, field
@@ -43,6 +43,11 @@ class DodgeConfig:
     center_seconds: float = .10
     tracking_gap_seconds: float = .35
     smoothing_seconds: float = .04
+    weave_drop: float = .12
+    weave_hold: float = .06
+    weave_rise: float = .10
+    weave_seconds: float = 1.8
+    weave_start_window: float = .5
 
 
 @dataclass(frozen=True)
@@ -61,7 +66,7 @@ class DodgeStatus:
     calibration: float
     counts: dict
     tracked: bool
-    vertical: float = 0.0  # 머리 점 표시용이며 회피 조건에는 사용하지 않는다.
+    vertical: float = 0.0  # 보정 높이에서 내려간 거리 / 보정 어깨 너비
     active: bool = False
     motions: dict = field(default_factory=dict)
     last_event: DodgeEvent | None = None
@@ -71,6 +76,9 @@ class DodgeStatus:
     anchor_y: float = 0.0
     shoulder_width: float = 0.0
     left_sign: int = 1
+    weaving: bool = False
+    weave_origin: str | None = None
+    weave_threshold: float = .12
 
 
 class DodgeDetector:
@@ -86,23 +94,34 @@ class DodgeDetector:
         self.cycle, self.last_event = 0, None
         self.candidate = self.candidate_since = self.center_since = None
         self.last_counted_side = None
+        self.weaves = {"left_to_right": 0, "right_to_left": 0}
+        self._clear_weave()
+
+    def _clear_weave(self):
+        self.weaving = False
+        self.weave_origin = self.weave_origin_at = self.weave_origin_x = None
+        self.weave_started = self.weave_low_since = None
+        self.weave_crossed = False
 
     @property
     def motions(self):
-        return {"side_left": self.counts["left"], "side_right": self.counts["right"]}
+        return {"side_left": self.counts["left"], "side_right": self.counts["right"],
+                "weave_left_to_right": self.weaves["left_to_right"],
+                "weave_right_to_left": self.weaves["right_to_left"]}
 
     def snapshot(self):
         progress = 1.0 if self.baseline else 0.0
         if self.samples and not self.baseline:
             progress = min(1, (self.samples[-1][0] - self.samples[0][0]) / self.config.calibration_seconds)
-        active = (self.tracked and self.state in ("LEFT", "RIGHT")
-                  and abs(self.offset) >= self.config.threshold)
+        active = self.tracked and (self.weaving or self.state in ("LEFT", "RIGHT")
+                                  and abs(self.offset) >= self.config.threshold)
         base = self.baseline
         return DodgeStatus(self.state, self.offset, progress, dict(self.counts), self.tracked,
                            self.vertical, active, self.motions, self.last_event,
                            self.config.threshold, self.config.center_threshold,
                            base.x if base else None, base.y if base else 0,
-                           base.shoulder_width if base else 0, base.left_sign if base else 1)
+                           base.shoulder_width if base else 0, base.left_sign if base else 1,
+                           self.weaving, self.weave_origin, self.config.weave_drop)
 
     def update(self, now, observation):
         if not math.isfinite(now):
@@ -111,6 +130,7 @@ class DodgeDetector:
             return ()
         self.last_call = now
         if observation is None or not observation.valid():
+            self._clear_weave()
             self.tracked = False
             self.candidate = self.candidate_since = self.center_since = None
             self.samples.clear()
@@ -119,6 +139,7 @@ class DodgeDetector:
         gap = None if self.last_valid is None else now - self.last_valid
         discontinuity = gap is not None and gap > self.config.tracking_gap_seconds
         if discontinuity:
+            self._clear_weave()
             self.candidate = self.candidate_since = self.center_since = None
             self.samples.clear()
             self.state = "CENTER" if self.baseline else "CALIBRATING"
@@ -140,6 +161,7 @@ class DodgeDetector:
                 self.state = "CENTER"
             return ()
         if observation.left_sign != self.baseline.left_sign:
+            self._clear_weave()
             self.tracked = False
             self.state = "TRACKING_LOST"
             self.candidate = self.candidate_since = self.center_since = None
@@ -149,6 +171,10 @@ class DodgeDetector:
         alpha = 1 if gap is None or discontinuity else 1 - math.exp(-gap / self.config.smoothing_seconds)
         self.offset += alpha * (raw_x - self.offset)
         self.vertical += alpha * (raw_y - self.vertical)
+        events = self._update_position(now, raw_x)
+        return events + self._update_weave(now, raw_x, raw_y)
+
+    def _update_position(self, now, raw_x):
         side = ("left" if min(self.offset, raw_x) >= self.config.threshold else
                 "right" if max(self.offset, raw_x) <= -self.config.threshold else None)
         if side is None:
@@ -175,3 +201,57 @@ class DodgeDetector:
         self.cycle += 1
         self.last_event = DodgeEvent(side, now, self.cycle)
         return (self.last_event,)
+
+    def _arm_weave(self, side, now):
+        self.weave_origin, self.weave_origin_at = side, now
+        self.weave_origin_x = self.offset
+
+    def _update_weave(self, now, raw_x, raw_y):
+        self.weaving = False
+        confirmed = self.state.lower() if self.state in ("LEFT", "RIGHT") else None
+        upright = max(self.vertical, raw_y) <= self.config.weave_rise
+        lowered = min(self.vertical, raw_y) >= self.config.weave_drop
+        low_hold = min(self.vertical, raw_y) >= self.config.weave_hold
+
+        if self.weave_started is not None:
+            origin = self.weave_origin
+            destination = "right" if origin == "left" else "left"
+            sign = 1 if origin == "left" else -1
+            if now - self.weave_started > self.config.weave_seconds:
+                self._clear_weave()
+            else:
+                travel = (self.weave_origin_x - self.offset) * sign
+                if low_hold and min(self.offset * sign, raw_x * sign) <= 0:
+                    self.weave_crossed = True
+                if confirmed == destination and self.weave_crossed and upright:
+                    self.weaves[f"{origin}_to_{destination}"] += 1
+                    self.cycle += 1
+                    self.last_event = DodgeEvent(destination, now, self.cycle, "weave", origin)
+                    self._clear_weave()
+                    self._arm_weave(destination, now)
+                    return (self.last_event,)
+                if low_hold:
+                    self.weaving = travel >= .06
+                    return ()
+                # 반대쪽 경계 도착 후 일어날 때는 짧은 위치 확인을 기다린다.
+                if self.candidate == destination or raw_x * sign <= -self.config.threshold:
+                    return ()
+                self._clear_weave()  # 중앙에서 머리를 들면 회피를 유지하지 않는다.
+
+        if confirmed and upright:
+            self._arm_weave(confirmed, now)
+            self.weave_low_since = None
+        elif raw_y <= self.config.weave_hold and abs(self.offset) <= self.config.center_threshold:
+            self._clear_weave()  # 서서 중앙에 돌아온 뒤의 별도 숙임을 연결하지 않는다.
+        elif self.weave_origin is not None:
+            if now - self.weave_origin_at > self.config.weave_start_window:
+                self._clear_weave()
+            elif lowered:
+                self.weave_low_since = now if self.weave_low_since is None else self.weave_low_since
+                if now - self.weave_low_since >= self.config.confirm_seconds:
+                    self.weave_started = self.weave_low_since
+                    # 같은 프레임에 중앙을 지났어도 다음 UI 프레임을 기다리지 않는다.
+                    return self._update_weave(now, raw_x, raw_y)
+            else:
+                self.weave_low_since = None
+        return ()

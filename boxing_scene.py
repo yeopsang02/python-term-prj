@@ -189,6 +189,8 @@ def draw_boxing_scene(screen, animation, now, arms, dodge, guard, defense):
     screen.set_clip(rect)
     try:
         offset = 28 if dodge.active and dodge.state == "LEFT" else -28 if dodge.active and dodge.state == "RIGHT" else 0
+        if dodge.weaving:
+            offset = 28 * max(-1, min(1, dodge.offset / dodge.threshold))
         pose = opponent_pose(defense, now)
         draw_ring(screen, rect, offset, now)
         incoming = draw_opponent(screen, animation, pose, now, offset)

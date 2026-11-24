@@ -82,8 +82,13 @@ def draw_stage(screen, animation, now, fonts, demo, dodge, guard, defense, start
     if 0 <= age < .65:
         label = "JAB!" if animation.side == "right" else "CROSS!"
         base.text(screen, fonts[3], label, (54, 260 - int(age * 16)), SIDE_COLORS[animation.side])
-    if dodge.last_event and 0 <= now - dodge.last_event.timestamp < .8:
-        base.text(screen, fonts[1], "LEFT SAFE" if dodge.last_event.side == "left" else "RIGHT SAFE", (475, 260), CYAN)
+    if dodge.weaving:
+        base.text(screen, fonts[1], "WEAVING...", (460, 260), CYAN)
+    elif dodge.last_event and 0 <= now - dodge.last_event.timestamp < .8:
+        event = dodge.last_event
+        label = ("WEAVE L>R" if event.start_side == "left" else "WEAVE R>L") if event.kind == "weave" else (
+            "LEFT SAFE" if event.side == "left" else "RIGHT SAFE")
+        base.text(screen, fonts[1], label, (460, 260), CYAN)
     pygame.draw.rect(screen, BG, (44, 556, 610, 27), border_radius=6)
     pygame.draw.rect(screen, CYAN, (46, 558, round(606 * defense.hp / 100), 23), border_radius=5)
     base.text(screen, fonts[2], f"HP {defense.hp} / 100   회피 {defense.evades}   막기 {defense.blocks}   피격 {defense.hits}", (58, 560), BG if defense.hp > 50 else INK)
@@ -98,10 +103,11 @@ def draw_stage(screen, animation, now, fonts, demo, dodge, guard, defense, start
 def draw_dodge_status(screen, dodge, fonts):
     pygame.draw.rect(screen, PANEL, (696, 552, 380, 76), border_radius=12)
     base.text(screen, fonts[2], f"좌우 회피  L {dodge.counts['left']} / R {dodge.counts['right']}", (710, 560), CYAN)
-    state = ("머리 보정 중" if dodge.state == "CALIBRATING" else "추적 대기" if not dodge.tracked else
+    state = ("머리 보정 중" if dodge.state == "CALIBRATING" else "추적 대기" if not dodge.tracked else "위빙 중" if dodge.weaving else
              "회피 구간" if dodge.active else "중앙 구간")
     base.text(screen, fonts[2], state, (966, 560), INK)
-    hint = "편한 가드에서 머리를 1초 유지" if dodge.state == "CALIBRATING" else "머리 중심이 녹색 끝구간에 있으면 회피"
+    hint = ("편한 가드에서 머리를 1초 유지" if dodge.state == "CALIBRATING" else
+            f"위빙 L→R {dodge.motions.get('weave_left_to_right', 0)} / R→L {dodge.motions.get('weave_right_to_left', 0)} · 낮게 건너가기")
     base.text(screen, fonts[2], hint, (710, 585), MUTED)
     pygame.draw.rect(screen, BG, (710, 612, 352, 5), border_radius=2)
     if dodge.state == "CALIBRATING":
@@ -154,6 +160,11 @@ def draw_head_zones(screen, frame, target, mirror, fonts):
     pygame.draw.rect(overlay, (52, 205, 153, 45), (0, 0, left, target.height))
     pygame.draw.rect(overlay, (90, 100, 119, 45), (left, 0, right - left, target.height))
     pygame.draw.rect(overlay, (52, 205, 153, 45), (right, 0, target.width - right, target.height))
+    if dodge.weaving:
+        low_y = round((dodge.anchor_y + dodge.weave_threshold * dodge.shoulder_width) * target.height / height)
+        low_y = max(0, min(target.height, low_y))
+        pygame.draw.rect(overlay, (52, 205, 153, 65), (left, low_y, right - left, target.height - low_y))
+        base.text(overlay, fonts[2], "위빙 연결 중", (10, target.height - 25), CYAN)
     for x in (left, right):
         pygame.draw.line(overlay, (68, 222, 219, 200), (x, 0), (x, target.height), 2)
     labels = ((0, left, "회피"), (left, right, "중앙"), (right, target.width, "회피"))
@@ -202,6 +213,7 @@ class CameraPreview:
                 base.text(screen, fonts[1], "J: 오른손 잽 / F: 왼손 크로스", (718, 213), MUTED)
                 base.text(screen, fonts[1], "누르면 뻗기 · 놓으면 회수", (718, 244), MUTED)
                 base.text(screen, fonts[1], "A/D: 머리 좌우 이동 · 놓으면 중앙", (718, 275), CYAN)
+                base.text(screen, fonts[2], "S: 숙이기 · A/D와 조합해 위빙", (718, 305), CYAN)
             else:
                 base.wrapped_text(screen, fonts[1], "양쪽 어깨와 주먹이 화면에 들어오게 서세요.", 718, 213, 335, MUTED)
 
@@ -221,7 +233,7 @@ def render(screen, session, animation, now, fonts, arms, preview, frame, mirror,
     base.text(screen, fonts[2], "SPACE: 시작  |  R: 재시작", (365, 675), MUTED)
     if notice:
         base.wrapped_text(screen, fonts[2], notice, 710, 292, 350, PINK)
-    controls = "G: 가드  J/F: 펀치  A/D: 머리 좌우 이동" if demo else "1/2: 양손 보정  B: 머리 재보정  C: 전체 초기화  M: 거울 보기"
+    controls = "G: 가드  J/F: 펀치  A/D: 좌우  S: 숙이기" if demo else "1/2: 양손 보정  B: 머리 재보정  C: 전체 초기화  M: 거울 보기"
     base.text(screen, fonts[2], controls, (26, 650), INK)
     base.text(screen, fonts[2], "ESC: 종료  |  촬영 영상 저장 없음", (26, 675), MUTED)
 
@@ -339,7 +351,7 @@ def run(args):
                 arms = keyboard.detector.snapshot()
                 dodge_keys = ({"left": 1.25 <= elapsed < 1.6 or (defense.attack == 2 and defense.phase == "WINDUP"), "right": 2 <= elapsed < 2.35,
                                }
-                              if args.self_test else {"left": held[pygame.K_a], "right": held[pygame.K_d]})
+                              if args.self_test else {"left": held[pygame.K_a], "right": held[pygame.K_d], "down": held[pygame.K_s]})
                 dodge_events = keyboard.update_dodge(now, dt, dodge_keys)
                 dodge = keyboard.dodge_detector.snapshot()
                 guarding = (defense.attack <= 1 if args.self_test else held[pygame.K_g]) and not any(p > .2 for p in keyboard.progress.values())
@@ -398,7 +410,8 @@ def run(args):
         summary["camera"] = worker.summary()
     print(json.dumps(summary), flush=True)
     if args.self_test and (session.hits != {"left": 1, "right": 1} or session.returns != {"left": 1, "right": 1}
-                          or dodge.motions != {"side_left": 2, "side_right": 1}
+                          or dodge.motions != {"side_left": 2, "side_right": 1,
+                                               "weave_left_to_right": 0, "weave_right_to_left": 0}
                           or (defense.hp, defense.blocks, defense.evades, defense.hits) != (90, 1, 1, 1)):
         raise RuntimeError("키보드 전체 흐름 검사 실패")
     return 1 if worker and (worker.error or worker.is_alive()) else 0
