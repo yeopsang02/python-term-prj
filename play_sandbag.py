@@ -78,11 +78,13 @@ def draw_stage(screen, animation, now, fonts, demo, dodge, guard, defense, start
     stage = pygame.Rect(24, 120, 650, 508)
     pygame.draw.rect(screen, PANEL, stage, border_radius=18)
     base.text(screen, fonts[1], "FIRST PERSON · SPARRING", (44, 139), INK)
-    base.text(screen, fonts[2], "키보드 데모" if demo else "오른손 JAB / 왼손 CROSS", (445, 143), CYAN)
+    base.text(screen, fonts[2], "키보드 데모" if demo else "양손 직선 · 훅 · 어퍼", (445, 143), CYAN)
     draw_boxing_scene(screen, animation, now, arms, dodge, guard, defense)
     age = now - animation.last_hit
     if 0 <= age < .65:
-        label = "JAB!" if animation.side == "right" else "CROSS!"
+        label = ("JAB!" if animation.side == "right" else "CROSS!") if animation.kind == "straight" else (
+            f"{'L' if animation.side == 'left' else 'R'} HOOK!" if animation.kind == "hook" else
+            f"{'L' if animation.side == 'left' else 'R'} UPPER!")
         base.text(screen, fonts[3], label, (54, 260 - int(age * 16)), SIDE_COLORS[animation.side])
     if dodge.weaving:
         label = "WEAVING →" if dodge.weave_origin == "left" else "← WEAVING"
@@ -131,7 +133,8 @@ def draw_status(screen, side, status, y, fonts, hits):
     rect = pygame.Rect(696, y, 380, 91)
     color = SIDE_COLORS[side]
     pygame.draw.rect(screen, PANEL, rect, border_radius=12)
-    base.text(screen, fonts[1], tracking.PUNCH_LABELS[side], (710, y + 10), color)
+    label = tracking.punch_label(side, status.kind)
+    base.text(screen, fonts[1], f"{'왼손' if side == 'left' else '오른손'} · {label}", (710, y + 10), color)
     base.text(screen, fonts[2], tracking.STATE_TEXT[status.state], (919, y + 12),
               CYAN if status.state == "READY" else INK)
     if status.state == "CALIBRATING":
@@ -145,8 +148,8 @@ def draw_status(screen, side, status, y, fonts, hits):
     elif status.state in ("EXTENDED", "RETURNING", "WAIT_GUARD"):
         hint, progress = "처음 가드로 회수해 다음 공격 준비", status.progress
     else:
-        hint, progress = "주먹을 앞으로 뻗어 상대 타격", status.progress
-    base.text(screen, fonts[2], f"타격 {hits} · 뻗기 인식 {status.extended} · 회수 {status.completed}", (710, y + 36), INK)
+        hint, progress = "가드에서 직선·훅·어퍼 · 타격 후 회수", status.progress
+    base.text(screen, fonts[2], f"타격 {hits} · 공격 인식 {status.extended} · 회수 {status.completed}", (710, y + 36), INK)
     base.text(screen, fonts[2], hint, (710, y + 58), MUTED)
     pygame.draw.rect(screen, BG, (710, y + 82, 352, 4), border_radius=2)
     pygame.draw.rect(screen, color, (710, y + 82, int(352 * max(0, min(1, progress))), 4), border_radius=2)
@@ -216,10 +219,10 @@ class CameraPreview:
             title = "KEYBOARD DEMO" if demo else "카메라 준비 중…"
             base.text(screen, fonts[0], title, (718, 164), CYAN)
             if demo:
-                base.text(screen, fonts[1], "J: 오른손 잽 / F: 왼손 크로스", (718, 213), MUTED)
-                base.text(screen, fonts[1], "누르면 뻗기 · 놓으면 회수", (718, 244), MUTED)
-                base.text(screen, fonts[1], "A/D: 머리 좌우 이동 · 놓으면 중앙", (718, 275), CYAN)
-                base.text(screen, fonts[2], "S: 숙이기 · A/D와 조합해 위빙", (718, 305), CYAN)
+                base.text(screen, fonts[2], "F/J 직선 · H/K 훅 · U/I 어퍼", (718, 209), MUTED)
+                base.text(screen, fonts[2], "앞 키=왼손 / 뒤 키=오른손", (718, 238), MUTED)
+                base.text(screen, fonts[2], "누르면 공격 · 놓으면 가드 회수", (718, 267), MUTED)
+                base.text(screen, fonts[2], "G 가드 · A/D 좌우 · S 숙이기", (718, 296), CYAN)
             else:
                 base.wrapped_text(screen, fonts[1], "양쪽 어깨와 주먹이 화면에 들어오게 서세요.", 718, 213, 335, MUTED)
 
@@ -229,8 +232,10 @@ def render(screen, session, animation, now, fonts, arms, preview, frame, mirror,
     base.text(screen, fonts[0], "SHADOW FIGHTER", (24, 23), INK)
     base.text(screen, fonts[2], "통합 공격·방어 · SOUTHPAW", (26, 63), CYAN)
     card(screen, pygame.Rect(430, 18, 194, 80), "TOTAL HITS", f"{session.total:03d}", fonts)
-    card(screen, pygame.Rect(636, 18, 214, 80), "오른손 · JAB", session.hits["right"], fonts, PINK)
-    card(screen, pygame.Rect(862, 18, 214, 80), "왼손 · CROSS", session.hits["left"], fonts, CYAN)
+    for side, x, title in (("right", 636, "오른손 잽 / 훅 / 어퍼"), ("left", 862, "왼손 크로스 / 훅 / 어퍼")):
+        counts = session.by_kind[side]
+        value = f"{counts['straight']} / {counts['hook']} / {counts['uppercut']}"
+        card(screen, pygame.Rect(x, 18, 214, 80), title, value, fonts, SIDE_COLORS[side])
     draw_stage(screen, animation, now, fonts, demo, dodge, guard, defense, started, ready, arms)
     preview.draw(screen, frame, mirror, fresh, fonts, demo)
     draw_status(screen, "right", arms["right"], 348, fonts, session.hits["right"])
@@ -239,7 +244,7 @@ def render(screen, session, animation, now, fonts, arms, preview, frame, mirror,
     base.text(screen, fonts[2], "SPACE: 시작  |  R: 재시작", (365, 675), MUTED)
     if notice:
         base.wrapped_text(screen, fonts[2], notice, 710, 292, 350, PINK)
-    controls = "G: 가드  J/F: 펀치  A/D: 좌우  S: 숙이기" if demo else "1/2: 양손 보정  B: 머리 재보정  C: 전체 초기화  M: 거울 보기"
+    controls = "F/J 직선  H/K 훅  U/I 어퍼  G 가드  A/D+S 회피" if demo else "1/2: 양손 보정  B: 머리 재보정  C: 전체 초기화  M: 거울 보기"
     base.text(screen, fonts[2], controls, (26, 650), INK)
     base.text(screen, fonts[2], "ESC: 종료  |  촬영 영상 저장 없음", (26, 675), MUTED)
 
@@ -350,9 +355,13 @@ def run(args):
                 held = pygame.key.get_pressed()
                 if args.self_test:
                     elapsed = now - started
-                    keys = {"right": .1 <= elapsed < .45, "left": .8 <= elapsed < 1.15}
+                    keys = {"right": .1 <= elapsed < .45, "left": .8 <= elapsed < 1.15,
+                            "left_hook": 1.6 <= elapsed < 1.95, "right_hook": 2.4 <= elapsed < 2.75,
+                            "left_uppercut": 3.5 <= elapsed < 3.9, "right_uppercut": 4.6 <= elapsed < 5.0}
                 else:
-                    keys = {"right": held[pygame.K_j], "left": held[pygame.K_f]}
+                    keys = {"right": held[pygame.K_j], "left": held[pygame.K_f],
+                            "left_hook": held[pygame.K_h], "right_hook": held[pygame.K_k],
+                            "left_uppercut": held[pygame.K_u], "right_uppercut": held[pygame.K_i]}
                 events = [PunchDelivery(event, now) for event in keyboard.update(now, dt, keys)]
                 arms = keyboard.detector.snapshot()
                 dodge_keys = ({"left": 1.25 <= elapsed < 1.6 or (defense.attack == 2 and defense.phase == "WINDUP"), "right": 2 <= elapsed < 2.35,
@@ -374,13 +383,13 @@ def run(args):
                 dispatched = dispatch_punch(session, delivery, delivered_at,
                                             defense.started_at if combat_started else None, defense.hp)
                 if dispatched.hit:
-                    animation.hit(event.side, now)
+                    animation.hit(event.side, now, event.kind)
                     if sound:
                         sound.play()
-                    print(json.dumps({"hit": tracking.PUNCH_TYPES[event.side], "cycle": event.cycle,
+                    print(json.dumps({"hit": tracking.punch_name(event.side, event.kind), "side": event.side, "cycle": event.cycle,
                                       "total": session.total}), flush=True)
                 elif event.phase == "extended":
-                    print(json.dumps({"punch_not_applied": tracking.PUNCH_TYPES[event.side],
+                    print(json.dumps({"punch_not_applied": tracking.punch_name(event.side, event.kind),
                                       "cycle": event.cycle, "reason": dispatched.reason,
                                       "capture_age": round(delivered_at - event.timestamp, 3),
                                       "queue_age": round(delivered_at - delivery.recognized_at, 3)}), flush=True)
@@ -411,13 +420,15 @@ def run(args):
         music.close()
         pygame.quit()
     summary = {"mode": "keyboard" if demo else "camera", "hits": session.hits, "returns": session.returns,
+               "techniques": session.by_kind,
                "total": session.total, "dodges": dodge.counts,
                "motions": dodge.motions,
                "defense": {"hp": defense.hp, "blocks": defense.blocks, "evades": defense.evades, "hits": defense.hits}}
     if worker:
         summary["camera"] = worker.summary()
     print(json.dumps(summary), flush=True)
-    if args.self_test and (session.hits != {"left": 1, "right": 1} or session.returns != {"left": 1, "right": 1}
+    if args.self_test and (session.hits != {"left": 3, "right": 3} or session.returns != {"left": 3, "right": 3}
+                          or session.by_kind != {side: {kind: 1 for kind in ("straight", "hook", "uppercut")} for side in ("left", "right")}
                           or dodge.motions != {"side_left": 2, "side_right": 1,
                                                "weave_left_to_right": 0, "weave_right_to_left": 0}
                           or (defense.hp, defense.blocks, defense.evades, defense.hits) != (90, 1, 1, 1)):

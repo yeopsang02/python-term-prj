@@ -3,7 +3,7 @@
 from dataclasses import dataclass
 import math
 
-from punch_detector import PunchEvent
+from punch_detector import PunchEvent, PUNCH_KINDS
 
 
 @dataclass(frozen=True)
@@ -33,6 +33,8 @@ def dispatch_punch(session, delivery, now, started_at, hp, max_queue_age=.75):
         return PunchDispatch(False, "queue_expired")
     if event.side not in session.hits:
         return PunchDispatch(False, "invalid_side")
+    if event.kind not in PUNCH_KINDS:
+        return PunchDispatch(False, "invalid_kind")
     returns_before = session.returns[event.side]
     if session.consume(event):
         return PunchDispatch(True, "hit")

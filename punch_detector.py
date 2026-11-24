@@ -1,9 +1,17 @@
 """양팔의 뻗기·회수를 시간 순서로 판정한다. 카메라/MediaPipe에 의존하지 않는다."""
 
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import math
 from statistics import median
+from punch_motion import PunchMotion
+
+
+PUNCH_KINDS = ("straight", "hook", "uppercut")
+
+
+def punch_name(side, kind="straight"):
+    return ("jab" if side == "right" else "cross") if kind == "straight" else kind
 
 
 @dataclass(frozen=True)
@@ -17,8 +25,15 @@ class ArmObservation:
     open_hand: bool = False
     hand_extent: float = 0.0   # 손 전체의 화면상 크기 / 어깨 너비
     arm_tracked: bool = True
+    wrist_x: float | None = None  # 몸통 중심 기준, 어깨 너비로 정규화. 양수는 실제 왼쪽.
+    wrist_y: float | None = None  # 같은 좌표계의 아래 방향
 
-    def valid(self):
+    @property
+    def has_motion(self):
+        return self.wrist_x is not None and self.wrist_y is not None and all(
+            math.isfinite(value) for value in (self.wrist_x, self.wrist_y))
+
+    def valid(self, allow_preparation=False):
         return (
             all(math.isfinite(value) for value in (
                 self.angle, self.reach, self.forward, self.hand_scale, self.fist_score, self.hand_extent
@@ -27,7 +42,7 @@ class ArmObservation:
             and self.hand_scale >= 0 and 0 <= self.fist_score <= 1
             and self.hand_extent >= 0
             and (self.arm_tracked or self.hand_scale > 0 and self.hand_extent > 0)
-            and self.attack_band
+            and (self.attack_band or allow_preparation and self.has_motion and self.wrist_y <= .9)
         )
 
 
@@ -46,6 +61,10 @@ class PunchConfig:
     reference_samples: int = 5
     extension_threshold: float = 0.60  # 개인별 끝 자세 변화량 대비 뻗기 인정 비율
     reference_delay_seconds: float = 1.0
+    motion_window: float = .55
+    hook_travel: float = .24
+    upper_drop: float = .14
+    upper_rise: float = .30
 
 
 @dataclass(frozen=True)
@@ -54,6 +73,7 @@ class PunchEvent:
     phase: str
     timestamp: float
     cycle: int
+    kind: str = "straight"
 
 
 @dataclass(frozen=True)
@@ -70,6 +90,7 @@ class ArmStatus:
     capture_progress: float = 0.0
     reference_mode: str = ""
     prepare_remaining: float = 0.0
+    kind: str = "straight"
 
 
 class ArmPunchDetector:
@@ -95,6 +116,13 @@ class ArmPunchDetector:
         self.previous_primary = 0.0
         self.started = self.guard_since = self.return_since = None
         self.peak = 0.0
+        self.kind = "straight"
+        self.motion = PunchMotion(side, self.config)
+        self.curve_hit_position = None
+        self.curve_peak_score = 0.0
+        self.curve_peak_distance = 0.0
+        self.guard_anchor_pending = False
+        self.techniques = {kind: 0 for kind in PUNCH_KINDS}
 
     def snapshot(self):
         calibration = 1.0 if self.baseline else 0.0
@@ -109,7 +137,7 @@ class ArmPunchDetector:
             remaining = max(0.0, min(self.config.reference_delay_seconds, self.reference_due - current))
         return ArmStatus(self.state, self.extended, self.completed, self.interrupted,
                          self.progress, calibration, self.observation, self.last_event,
-                         self.extension_reference is not None, capture, self.reference_mode, remaining)
+                         self.extension_reference is not None, capture, self.reference_mode, remaining, self.kind)
 
     def _cancel(self, reason="팔 추적 끊김"):
         if self.state in ("EXTENDING", "EXTENDED", "RETURNING"):
@@ -121,6 +149,9 @@ class ArmPunchDetector:
         self.reference_due = None
         self.previous_progress = self.previous_primary = self.progress = self.peak = 0.0
         self.reference_samples.clear()
+        self.motion.clear()
+        self.kind, self.curve_hit_position = "straight", None
+        self.guard_anchor_pending = False
 
     @staticmethod
     def _median_observation(values):
@@ -133,6 +164,10 @@ class ArmPunchDetector:
         extents = [value.hand_extent for value in values if value.hand_extent > 0]
         medians["hand_extent"] = median(extents) if extents else 0.0
         medians["arm_tracked"] = bool(tracked)
+        positions = [value for value in values if value.has_motion]
+        if positions:
+            medians["wrist_x"] = median(value.wrist_x for value in positions)
+            medians["wrist_y"] = median(value.wrist_y for value in positions)
         return ArmObservation(**medians)
 
     def _calibrate(self, now, observation):
@@ -211,6 +246,7 @@ class ArmPunchDetector:
         self.extension_reference = reference
         self.reference_mode = "HAND_APPROACH" if approach else "ARM_RANGE"
         self.state, self.last_event = "WAIT_GUARD", "뻗기 보정 완료. 가드로 회수하세요"
+        self.guard_anchor_pending = True
         self.guard_since = None
         self.previous_progress = self.previous_primary = 0.0
 
@@ -280,7 +316,29 @@ class ArmPunchDetector:
         missing_mode_input = observation is not None and self.extension_reference is not None and (
             self.reference_mode == "HAND_APPROACH" and (observation.hand_scale <= 0 or observation.hand_extent <= 0)
             or self.reference_mode == "ARM_RANGE" and not observation.arm_tracked)
-        if observation is None or not observation.valid() or missing_mode_input:
+        allow_preparation = self.baseline is not None and self.extension_reference is not None
+        motion_valid = observation is not None and observation.valid(allow_preparation) and observation.has_motion
+        if observation is not None and observation.open_hand:
+            self.motion.clear()
+        elif motion_valid:
+            self.motion.observe(now, observation)
+        curve_fist = (observation is not None and not observation.open_hand and self.last_fist is not None
+                      and now - self.last_fist <= self.config.motion_window + .10)
+        if missing_mode_input and motion_valid and allow_preparation and not observation.open_hand:
+            if self.kind != "straight" and self.state in ("EXTENDED", "RETURNING"):
+                self.observation, self.last_valid = observation, now
+                near_guard = (abs(observation.wrist_x - self.baseline.wrist_x) <= .30
+                              and abs(observation.wrist_y - self.baseline.wrist_y) <= .30)
+                return self._update_curve_return(now, observation, 0, near_guard, curve_fist, depth_available=False)
+            if self.state in ("READY", "EXTENDING"):
+                decision = self.motion.decide(now, observation, self.baseline, 0, curve_fist, self.extension_reference)
+                if decision.kind:
+                    self.observation, self.last_valid = observation, now
+                    return self._accept_curve(now, observation, 0, decision.kind)
+                if decision.pending:
+                    self.observation = observation
+                    return ()  # 최근 주먹 확인이 유효한 짧은 곡선 준비는 손목으로 이어 본다.
+        if observation is None or not observation.valid(allow_preparation) or missing_mode_input:
             self.observation = None
             if self.last_valid is not None and now - self.last_valid > self.config.tracking_gap_seconds:
                 self._cancel()
@@ -312,6 +370,8 @@ class ArmPunchDetector:
         self.previous_primary = primary
         at_guard = (max(self._approach_scores(observation)) <= .30
                     if self.reference_mode == "HAND_APPROACH" else primary <= .25 and score <= .35)
+        if observation.has_motion and self.baseline.has_motion:
+            at_guard = at_guard and abs(observation.wrist_x - self.baseline.wrist_x) <= .30 and abs(observation.wrist_y - self.baseline.wrist_y) <= .30
         fist_recent = (not observation.open_hand and self.last_fist is not None
                        and now - self.last_fist <= self.config.fist_grace_seconds)
         if self.started is not None and now - self.started > self.config.max_cycle_seconds:
@@ -326,13 +386,30 @@ class ArmPunchDetector:
                 self.guard_since = now if self.guard_since is None else self.guard_since
                 if now - self.guard_since >= self.config.rearm_seconds:
                     self.state = "READY"
+                    if self.guard_anchor_pending and observation.has_motion:
+                        # 끝 자세 보정 후 실제로 돌아온 가드를 곡선의 출발점으로 쓴다.
+                        # 직선 보정 수치는 유지하며, 준비 중에는 기준을 따라 움직이지 않는다.
+                        self.baseline = replace(self.baseline, wrist_x=observation.wrist_x,
+                                                wrist_y=observation.wrist_y)
+                    self.guard_anchor_pending = False
+                    self.motion.clear()
+                    self.motion.observe(now, observation)
             else:
                 self.guard_since = None
             return ()
 
+        if self.kind != "straight" and self.state in ("EXTENDED", "RETURNING"):
+            return self._update_curve_return(now, observation, score, at_guard, fist_recent)
+
+        curve_fist = not observation.open_hand and self.last_fist is not None and now - self.last_fist <= self.config.motion_window + .10
+        decision = self.motion.decide(now, observation, self.baseline, score, curve_fist, self.extension_reference)
+        if self.state in ("READY", "EXTENDING") and decision.kind:
+            return self._accept_curve(now, observation, score, decision.kind)
+
         if self.state == "READY":
             starts = primary >= 0.20 and score >= 0.22 and speed > 0.15
-            if fist_recent and starts:
+            if fist_recent and starts and observation.attack_band:
+                self.kind = "straight"
                 self.state, self.peak = "EXTENDING", score
                 self.started = now - min(gap or 0.0, 0.12)
                 self.cycle += 1
@@ -346,9 +423,10 @@ class ArmPunchDetector:
             threshold = self.config.extension_threshold
             at_extension = (min(self._approach_scores(observation)) >= threshold
                             if self.reference_mode == "HAND_APPROACH" else primary >= threshold and score >= threshold)
-            if now - self.started >= self.config.min_extend_seconds and at_extension:
+            if now - self.started >= self.config.min_extend_seconds and at_extension and observation.attack_band and not decision.pending:
                 self.state = "EXTENDED"
                 self.extended += 1
+                self.techniques["straight"] += 1
                 self.last_event = "뻗기 인식"
                 return (PunchEvent(self.side, "extended", now, self.cycle),)
             if at_guard and score < 0.12 and speed < 0:
@@ -371,9 +449,56 @@ class ArmPunchDetector:
                     self.last_event = "회수 완료"
                     self.started = self.return_since = None
                     self.guard_since = now
+                    self.motion.clear()
+                    self.motion.observe(now, observation)
                     return (PunchEvent(self.side, "returned", now, self.cycle),)
             else:
                 self.return_since = None
+        return ()
+
+    def _accept_curve(self, now, observation, score, kind):
+        if self.state == "READY":
+            self.cycle += 1
+            self.started = now
+        self.kind = kind
+        self.state, self.progress = "EXTENDED", 1.0
+        self.extended += 1
+        self.techniques[kind] += 1
+        self.curve_hit_position = (observation.wrist_x, observation.wrist_y)
+        self.curve_peak_score = score
+        self.curve_peak_distance = math.hypot(observation.wrist_x - self.baseline.wrist_x,
+                                             observation.wrist_y - self.baseline.wrist_y)
+        self.last_event = "훅 인식" if kind == "hook" else "어퍼컷 인식"
+        return (PunchEvent(self.side, "extended", now, self.cycle, kind),)
+
+    def _update_curve_return(self, now, observation, score, at_guard, fist_recent, depth_available=True):
+        if self.started is not None and now - self.started > self.config.max_cycle_seconds:
+            self._cancel("동작 시간 초과")
+            return ()
+        if not observation.has_motion:
+            return ()
+        x, y = observation.wrist_x, observation.wrist_y
+        distance = math.hypot(x - self.baseline.wrist_x, y - self.baseline.wrist_y)
+        self.curve_peak_distance = max(self.curve_peak_distance, distance)
+        peak_distance = max(.12, self.curve_peak_distance)
+        self.progress = min(1.0, distance / peak_distance)
+        self.curve_peak_score = max(self.curve_peak_score, score)
+        retreated = (distance <= self.curve_peak_distance - .06
+                     or depth_available and score <= self.curve_peak_score - .18)
+        if self.state == "EXTENDED" and retreated:
+            self.state = "RETURNING"
+        if self.state == "RETURNING" and at_guard:
+            self.return_since = now if self.return_since is None else self.return_since
+            if now - self.return_since >= self.config.return_hold_seconds:
+                self.completed += 1
+                self.state, self.last_event = ("READY" if fist_recent else "WAIT_GUARD"), "회수 완료"
+                self.started = self.return_since = None
+                self.guard_since, self.progress = now, 0.0
+                self.motion.clear()
+                self.motion.observe(now, observation)
+                return (PunchEvent(self.side, "returned", now, self.cycle, self.kind),)
+        else:
+            self.return_since = None
         return ()
 
 

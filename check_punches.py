@@ -17,7 +17,7 @@ import time
 import urllib.request
 
 import check_setup as base
-from punch_detector import BilateralPunchDetector, PunchConfig
+from punch_detector import BilateralPunchDetector, PunchConfig, punch_name
 from punch_features import extract_observations
 from dodge_detector import DodgeDetector, head_observation
 from guard_detector import GuardStatus, guard_status
@@ -33,9 +33,15 @@ HAND_SHA = "97952348cf6a6a4915c2ea1496b4b37ebabc50cbbf80571435643c455f2b0482"
 # 사용자의 사우스포 자세: 오른발·오른손이 앞, 왼손이 뒤.
 PUNCH_TYPES = {"left": "cross", "right": "jab"}
 PUNCH_LABELS = {"left": "왼손 · 크로스", "right": "오른손 · 잽"}
+
+
+def punch_label(side, kind="straight"):
+    return {"jab": "잽", "cross": "크로스", "hook": "훅", "uppercut": "어퍼"}[punch_name(side, kind)]
+
+
 STATE_TEXT = {
     "CALIBRATING": "가드 보정 중", "WAIT_GUARD": "가드로 복귀",
-    "READY": "준비 완료", "EXTENDING": "뻗는 중", "EXTENDED": "뻗음",
+    "READY": "준비 완료", "EXTENDING": "뻗는 중", "EXTENDED": "공격 인식",
     "RETURNING": "회수 중",
     "NEEDS_EXTENSION": "뻗기 보정 필요",
     "PREPARING_EXTENSION": "보정 준비 중",
@@ -202,7 +208,7 @@ class PunchWorker(threading.Thread):
                         if self.publish_events:
                             self.event_queue.put(("punch", PunchDelivery(event, time.perf_counter())))
                         print(json.dumps({"event": event.phase, "side": event.side, "cycle": event.cycle,
-                                          "punch": PUNCH_TYPES[event.side],
+                                          "punch": punch_name(event.side, event.kind),
                                           "elapsed": round(event.timestamp - started, 3)}), flush=True)
                     if self.publish_events:
                         self.event_queue.put(("defense", defense_sample(guard, self.dodge_detector.snapshot())))
@@ -210,6 +216,9 @@ class PunchWorker(threading.Thread):
                         last_diagnostic = captured
                         print(json.dumps({"diagnostic": {side: {
                             "state": view.state, "score": round(view.progress, 3),
+                            "kind": view.kind,
+                            "motion_tracking": bool(view.observation and view.observation.has_motion),
+                            "motion": dict(self.detector.arms[side].motion.metrics),
                             "angle": round(view.observation.angle, 1) if view.observation else None,
                             "reach": round(view.observation.reach, 3) if view.observation else None,
                             "fist": round(view.observation.fist_score, 3) if view.observation else None,
@@ -247,6 +256,7 @@ class PunchWorker(threading.Thread):
                                  "punch": PUNCH_TYPES[side],
                                  "extended": detector.extended, "completed": detector.completed,
                                  "interrupted": detector.interrupted,
+                                 "techniques": dict(detector.techniques),
                                  "extension_reference": detector.extension_reference is not None,
                                  "reference_mode": detector.reference_mode,
                                  "guard_angle": round(detector.baseline.angle, 1) if detector.baseline else None,
@@ -275,7 +285,7 @@ def draw_arm_panel(screen, side, view, y, fonts):
     x, width = 740, 344
     color = base.CYAN if side == "left" else base.PINK
     pygame.draw.rect(screen, base.PANEL, (x, y, width, 240), border_radius=12)
-    base.text(screen, body, PUNCH_LABELS[side], (x + 14, y + 12), color)
+    base.text(screen, body, f"{'왼손' if side == 'left' else '오른손'} · {punch_label(side, view.kind)}", (x + 14, y + 12), color)
     base.text(screen, body, STATE_TEXT[view.state], (x + 170, y + 12), base.GREEN if view.state == "READY" else base.TEXT)
     observation = view.observation
     fist = observation.fist_score if observation else 0

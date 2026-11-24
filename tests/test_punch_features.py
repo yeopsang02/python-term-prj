@@ -1,6 +1,8 @@
 """모델 결과의 손 출력 순서와 화면 좌우에 영향을 받지 않는지 확인한다."""
 
 from types import SimpleNamespace as Item
+import copy
+import math
 import unittest
 
 from punch_features import angle_at, associate_hands, extract_observations
@@ -31,6 +33,44 @@ def gesture_fixture(hands, scores):
 
 
 class FeatureTests(unittest.TestCase):
+    def transformed_motion(self, transform):
+        _, pose = pose_fixture()
+        gesture = gesture_fixture([hand_at(.75, .3)], [.95])
+        before = extract_observations(pose, gesture, 640, 480)[0]["left"]
+        pose, gesture = copy.deepcopy(pose), copy.deepcopy(gesture)
+        for point in pose.pose_landmarks[0] + gesture.hand_landmarks[0]:
+            point.x, point.y = transform(point.x, point.y)
+        after = extract_observations(pose, gesture, 640, 480)[0]["left"]
+        self.assertTrue(before.has_motion and after.has_motion)
+        self.assertAlmostEqual(before.wrist_x, after.wrist_x)
+        self.assertAlmostEqual(before.wrist_y, after.wrist_y)
+
+    def test_body_translation_does_not_create_relative_punch_motion(self):
+        self.transformed_motion(lambda x, y: (x + .05, y + .04))
+
+    def test_body_crouch_does_not_create_uppercut_motion(self):
+        self.transformed_motion(lambda x, y: (x, y + .18))
+
+    def test_camera_scale_change_preserves_torso_relative_coordinates(self):
+        self.transformed_motion(lambda x, y: (.5 + (x - .5) * .8, .5 + (y - .5) * .8))
+
+    def test_mirrored_axis_preserves_anatomical_motion_coordinates(self):
+        self.transformed_motion(lambda x, y: (1 - x, y))
+
+    def test_shoulder_roll_preserves_body_relative_coordinates(self):
+        def rotate(x, y):
+            px, py = (x - .5) * 640, (y - .5) * 480
+            return (.5 + (px * math.cos(.1) - py * math.sin(.1)) / 640,
+                    .5 + (px * math.sin(.1) + py * math.cos(.1)) / 480)
+        self.transformed_motion(rotate)
+
+    def test_missing_opposite_shoulder_disables_motion_coordinates(self):
+        _, pose = pose_fixture()
+        pose.pose_landmarks[0][12].visibility = .1
+        observation = extract_observations(pose, gesture_fixture([], []), 640, 480)[0]["left"]
+        self.assertIsNotNone(observation)
+        self.assertFalse(observation.has_motion)
+
     def test_swapped_model_output_order_keeps_actual_arm_association(self):
         pose, _ = pose_fixture()
         result = gesture_fixture([hand_at(.25, .3), hand_at(.75, .3)], [.6, .9])

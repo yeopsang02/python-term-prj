@@ -16,6 +16,23 @@ def mix(start, end, amount):
     return tuple(a + (b - a) * amount for a, b in zip(start, end))
 
 
+def player_glove_pose(side, kind, extension, rest, target):
+    """기술별 글러브 경로. 같은 손의 좌우 종류를 구분해 반대 방향으로 휘지 않는다."""
+    sign = -1 if side == "left" else 1
+    wave = math.sin(math.pi * extension)
+    center = mix(rest, target, extension)
+    tilt = -sign * (14 - 10 * extension)
+    if kind == "hook":
+        center = (center[0] + sign * 65 * wave, center[1] - 28 * wave)
+        tilt += sign * 40 * extension
+    elif kind == "uppercut":
+        center = (center[0] + sign * 12 * wave, center[1] + 65 * wave)
+        tilt -= sign * 22 * extension
+    elif side == "left":
+        center = (center[0] - 22 * wave, center[1])
+    return center, 105 - 42 * extension, tilt
+
+
 @dataclass(frozen=True)
 class AttackPose:
     side: str
@@ -61,7 +78,9 @@ class BoxingAnimation:
     def __init__(self):
         self.last_hit = -10.0
         self.side = "right"
+        self.kind = "straight"
         self.hit_times = {"left": -10.0, "right": -10.0}
+        self.hit_kinds = {"left": "straight", "right": "straight"}
         self.particles = []
         self.face = OpponentFace()
         self.world_surface = None
@@ -77,8 +96,9 @@ class BoxingAnimation:
         self.view_at = now
         return self.view
 
-    def hit(self, side, now):
+    def hit(self, side, now, kind="straight"):
         self.side, self.last_hit = side, now
+        self.kind, self.hit_kinds[side] = kind, kind
         self.hit_times[side] = now
         rng = random.Random(int(now * 1000))
         for _ in range(14):
@@ -92,7 +112,13 @@ class BoxingAnimation:
                     if status.state in ("EXTENDING", "EXTENDED", "RETURNING") else 0.0)
         age = now - self.hit_times[side]
         flash = 1 - clamp((age - .045) / .14) if age >= 0 else 0.0
-        return max(observed, flash)
+        value = max(observed, flash)
+        if self.punch_kind(side, status, now) != "straight" and 0 <= age < .07:
+            value *= 1 - (1 - age / .07) ** 2
+        return value
+
+    def punch_kind(self, side, status, now):
+        return self.hit_kinds[side] if 0 <= now - self.hit_times[side] < .185 else getattr(status, "kind", "straight")
 
     def update(self, dt):
         for particle in self.particles:
@@ -242,13 +268,13 @@ def draw_boxing_scene(screen, animation, now, arms, dodge, guard, defense):
             rest = (349 + sign * (164 if not guarding else 97) + motion.hand_x,
                     (521 if not guarding else 446) + motion.hand_y)
             target = (349 + sign * 24 + offset, 321 + view_y)
-            center = mix(rest, target, extension)
-            if side == "left":
-                center = (center[0] - 22 * math.sin(extension * math.pi), center[1])
+            kind = animation.punch_kind(side, arms[side], now)
+            if kind == "uppercut":
+                target = (target[0], target[1] + 18)
+            center, size, tilt = player_glove_pose(side, kind, extension, rest, target)
             wrist = (349 + sign * 219 + motion.hand_x, 620 + motion.hand_y)
             limb(screen, wrist, (center[0], center[1] + 40), 56 - 20 * extension, (172, 126, 99))
-            glove(screen, center, 105 - 42 * extension, color,
-                  -sign * (14 - 10 * extension) + motion.roll * (1 - extension))
+            glove(screen, center, size, color, tilt + motion.roll * (1 - extension))
         if incoming:
             center, size, tilt = incoming
             glove(screen, (center[0], center[1] + view_y), size, (236, 84, 70), tilt)

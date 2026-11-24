@@ -96,6 +96,12 @@ def extract_observations(pose_result, gesture_result, width, height):
     shoulder_width = distance(pixel(pose[11]), pixel(pose[12]))
     if shoulder_width < 20:
         return observations, hands, pose
+    center_x = (pose[11].x + pose[12].x) * width / 2
+    center_y = (pose[11].y + pose[12].y) * height / 2
+    axis_x = ((pose[11].x - pose[12].x) * width / shoulder_width,
+              (pose[11].y - pose[12].y) * height / shoulder_width)
+    axis_sign = 1 if axis_x[0] >= 0 else -1
+    axis_y = (-axis_x[1] * axis_sign, axis_x[0] * axis_sign)
     for side, indices in ARM_IDS.items():
         hand = hands.get(side)
         # 손 모델이 같은 손목을 확인한 경우에만 팔꿈치·손목의 낮은 신뢰도를 허용한다.
@@ -120,6 +126,14 @@ def extract_observations(pose_result, gesture_result, width, height):
             continue
         wrist_y = hand.landmarks[0].y if hand is not None else pose[indices[2]].y
         relative_height = (wrist_y - pose[indices[0]].y) * height / shoulder_width
+        wrist = hand.landmarks[0] if hand is not None else pose[indices[2]]
+        motion_x = motion_y = None
+        if (all(pose_point_valid(pose[i]) for i in (11, 12)) and abs(axis_x[0]) * shoulder_width >= 15
+                and (hand is not None or pose_point_valid(wrist, minimum))):
+            relative = ((wrist.x * width - center_x) / shoulder_width,
+                        (wrist.y * height - center_y) / shoulder_width)
+            motion_x = sum(a * b for a, b in zip(relative, axis_x))
+            motion_y = sum(a * b for a, b in zip(relative, axis_y))
         observations[side] = ArmObservation(
             angle=angle,
             reach=reach, forward=forward,
@@ -129,5 +143,6 @@ def extract_observations(pose_result, gesture_result, width, height):
             open_hand=hand.open_hand if hand else False,
             hand_extent=hand.extent if hand else 0.0,
             arm_tracked=tracked,
+            wrist_x=motion_x, wrist_y=motion_y,
         )
     return observations, hands, pose
