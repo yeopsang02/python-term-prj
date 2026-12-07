@@ -30,18 +30,19 @@ class CurvedPunchTests(unittest.TestCase):
     def setUp(self):
         self.teach()
 
-    def feed(self, observation, frames=1):
+    def feed(self, observation, frames=1, *, suppress_attack=False):
         for _ in range(frames):
             self.now += self.step
-            self.events.extend(self.arm.update(self.now, observation))
+            self.events.extend(self.arm.update(self.now, observation, suppress_attack=suppress_attack))
 
     def hook(self, **overrides):
         for travel in (.12, .25, .40, .50):
             self.feed(replace(self.guard, wrist_x=self.guard.wrist_x - self.sign * travel, **overrides), 2)
 
     def upper(self, **overrides):
-        for y in (-.25, -.10, -.25, -.45, -.62):
-            self.feed(replace(self.guard, wrist_y=y, **overrides), 2)
+        for travel, y in ((0, -.25), (0, -.10), (.17, -.25), (.35, -.45), (.55, -.62)):
+            self.feed(replace(self.guard, wrist_x=self.guard.wrist_x - self.sign * travel,
+                              wrist_y=y, **overrides), 2)
 
     def check_cycle(self, kind):
         self.feed(self.guard, 8)
@@ -82,19 +83,36 @@ class CurvedPunchTests(unittest.TestCase):
 
     def test_holding_uppercut_does_not_repeat_or_complete_return(self):
         self.upper()
-        self.feed(replace(self.guard, wrist_y=-.62), 25)
+        self.feed(replace(self.guard, wrist_x=-.10, wrist_y=-.62), 25)
         self.assertEqual([(e.kind, e.phase) for e in self.events], [("uppercut", "extended")])
 
     def test_uppercut_preparation_can_start_below_the_old_attack_band(self):
         self.feed(replace(self.guard, wrist_y=.5, attack_band=False), 3)
-        for y in (.2, -.2, -.6):
-            self.feed(replace(self.guard, wrist_y=y), 2)
+        for travel, y in ((.16, .2), (.35, -.2), (.55, -.6)):
+            self.feed(replace(self.guard, wrist_x=self.guard.wrist_x - travel, wrist_y=y), 2)
         self.check_cycle("uppercut")
 
     def test_lowering_then_raising_only_to_guard_is_not_an_uppercut(self):
         for y in (-.2, -.1, -.25, -.45):
             self.feed(replace(self.guard, wrist_y=y), 2)
         self.feed(self.guard, 15)
+        self.assertEqual(self.events, [])
+
+    def test_vertical_and_outward_rises_do_not_count_as_uppercuts(self):
+        for side in ("left", "right"):
+            for direction in (0, -1):
+                with self.subTest(side=side, direction=direction):
+                    self.teach(side)
+                    for travel, y in ((0, -.10), (.15, -.25), (.35, -.45), (.55, -.65)):
+                        self.feed(replace(self.guard, wrist_x=self.guard.wrist_x - direction * self.sign * travel,
+                                          wrist_y=y), 2)
+                    self.feed(self.guard, 8)
+                    self.assertEqual(self.events, [])
+
+    def test_horizontal_motion_short_of_center_is_not_a_hook(self):
+        for travel in (.12, .26, .36):
+            self.feed(replace(self.guard, wrist_x=self.guard.wrist_x - travel), 2)
+        self.feed(self.guard, 8)
         self.assertEqual(self.events, [])
 
     def test_outward_motion_is_not_an_inward_hook(self):
@@ -115,10 +133,71 @@ class CurvedPunchTests(unittest.TestCase):
         self.feed(replace(self.full, angle=100, wrist_x=0), 3)
         self.assertEqual([(e.kind, e.phase) for e in self.events], [("straight", "extended")])
 
+    def test_dipping_before_a_forward_punch_does_not_block_the_straight(self):
+        for side in ("left", "right"):
+            with self.subTest(side=side):
+                self.teach(side)
+                self.feed(replace(self.guard, wrist_y=self.guard.wrist_y + .18), 3)
+                self.feed(replace(self.full, angle=110, wrist_x=self.guard.wrist_x - self.sign * .06), 3)
+                self.check_cycle("straight")
+
+    def test_a_bent_cross_body_sweep_can_approach_the_camera_and_still_be_a_hook(self):
+        for side in ("left", "right"):
+            with self.subTest(side=side):
+                self.teach(side)
+                for travel, depth in ((.12, .22), (.31, .65), (.50, .78)):
+                    self.feed(replace(self.guard, angle=110, wrist_x=self.guard.wrist_x - self.sign * travel,
+                                      hand_scale=.2 + .25 * depth, hand_extent=.3 + .4 * depth), 2)
+                self.check_cycle("hook")
+
+    def test_shallow_initial_rise_of_uppercut_is_not_taken_as_a_hook(self):
+        for side in ("left", "right"):
+            with self.subTest(side=side):
+                self.teach(side)
+                for travel, y in ((0, -.29), (.18, -.34), (.49, -.46), (.56, -.64)):
+                    self.feed(replace(self.guard, wrist_x=self.guard.wrist_x - self.sign * travel, wrist_y=y), 2)
+                self.check_cycle("uppercut")
+
     def test_one_hit_cannot_be_reclassified_before_return(self):
         self.hook()
         self.upper()
         self.assertEqual([e.kind for e in self.events if e.phase == "extended"], ["hook"])
+
+    def test_a_pending_straight_does_not_turn_into_a_hit_during_or_right_after_a_dodge(self):
+        self.feed(replace(self.guard, hand_scale=.29, hand_extent=.47))
+        self.assertEqual(self.arm.state, "EXTENDING")
+        self.feed(self.full, 3, suppress_attack=True)
+        self.feed(self.full, 2)
+        self.assertEqual(self.events, [])
+        self.feed(self.guard, 8)
+        self.feed(self.full)
+        self.check_cycle("straight")
+
+    def test_body_motion_during_dodge_cannot_leave_a_hook_path_behind(self):
+        for travel in (.12, .25, .50):
+            displaced = replace(self.guard, wrist_x=self.guard.wrist_x - travel)
+            self.feed(displaced, 2, suppress_attack=True)
+        self.assertFalse(self.arm.motion.samples)
+        self.feed(displaced, 3)
+        self.assertEqual(self.events, [])
+
+    def test_a_guarded_punch_can_counter_immediately_after_a_dodge(self):
+        self.feed(self.guard, 8, suppress_attack=True)
+        self.assertEqual(self.arm.state, "READY")
+        self.feed(self.full)
+        self.assertEqual([e.phase for e in self.events], ["extended"])
+
+    def test_a_punch_that_already_hit_can_return_during_a_dodge(self):
+        for kind in ("straight", "hook"):
+            with self.subTest(kind=kind):
+                self.teach()
+                if kind == "hook":
+                    self.hook()
+                else:
+                    self.feed(self.full, 3)
+                self.feed(self.guard, 8, suppress_attack=True)
+                self.assertEqual([(e.kind, e.phase) for e in self.events], [(kind, "extended"), (kind, "returned")])
+                self.assertFalse(self.arm.motion.samples)
 
     def test_tracking_loss_breaks_a_curved_cycle_without_fake_return(self):
         self.hook()
@@ -153,12 +232,12 @@ class CurvedPunchTests(unittest.TestCase):
 
     def test_continuing_upper_extension_is_not_a_return(self):
         self.upper()
-        self.feed(replace(self.guard, wrist_y=-.70), 4)
-        self.feed(replace(self.guard, wrist_y=-.74), 4)
+        self.feed(replace(self.guard, wrist_x=-.15, wrist_y=-.70), 4)
+        self.feed(replace(self.guard, wrist_x=-.20, wrist_y=-.74), 4)
         self.assertEqual([(e.kind, e.phase) for e in self.events], [("uppercut", "extended")])
 
-    def test_diagonal_hook_with_moderate_vertical_motion_is_accepted(self):
-        for travel in (.10, .18, .26, .4):
+    def test_horizontal_hook_allows_a_small_vertical_drift(self):
+        for travel in (.10, .18, .26, .5):
             self.feed(replace(self.guard, wrist_x=self.guard.wrist_x - travel,
                               wrist_y=self.guard.wrist_y - min(.16, travel * .6)), 2)
         self.check_cycle("hook")
@@ -184,8 +263,8 @@ class CurvedPunchTests(unittest.TestCase):
         original = self.arm.baseline
         self.feed(replace(self.guard, wrist_y=self.guard.wrist_y + .26), 4)
         self.assertEqual(self.arm.baseline, original)
-        for y in (-.3, -.45, -.62):
-            self.feed(replace(self.guard, wrist_y=y), 2)
+        for travel, y in ((.15, -.3), (.35, -.45), (.55, -.62)):
+            self.feed(replace(self.guard, wrist_x=self.guard.wrist_x - travel, wrist_y=y), 2)
         self.check_cycle("uppercut")
 
 

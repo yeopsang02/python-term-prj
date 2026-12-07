@@ -37,8 +37,13 @@ class GuardFeatureTests(unittest.TestCase):
         self.assertTrue(status.tracked)
         self.assertFalse(status.active)
 
-    def test_hidden_face_is_unknown_tracking(self):
+    def test_hidden_nose_uses_visible_ears(self):
         self.pose[0].visibility = .1
+        self.assertTrue(self.status().tracked)
+
+    def test_hidden_face_and_ears_are_unknown_tracking(self):
+        for index in (0, 7, 8):
+            self.pose[index].visibility = .1
         self.assertFalse(self.status().tracked)
 
     def test_extended_arm_cannot_guard_even_if_projected_near_face(self):
@@ -125,28 +130,32 @@ class DefenseTimingTests(unittest.TestCase):
             self.at(4 + index * .02, False)
         self.assertEqual((self.game.hp, self.game.hits), (90, 1))
 
-    def test_unknown_tracking_cancels_pending_attack_without_damage(self):
+    def test_unknown_tracking_keeps_pending_attack_and_finishes_without_damage(self):
         self.windup()
         self.at(3.9, False, tracked=False)
-        self.at(4.1, False)
+        self.assertEqual((self.game.phase, self.game.impact_at), ("WINDUP", 4))
+        result = self.at(4.1, False)
+        self.assertEqual((result.outcome, self.game.phase), ("untracked", "RESULT"))
         self.assertEqual((self.game.hp, self.game.hits), (100, 0))
 
     def test_stale_video_cannot_resolve_damage(self):
         self.windup()
         self.game.update(4.2)
-        self.assertEqual(self.game.phase, "WAIT")
+        self.assertEqual(self.game.phase, "WINDUP")
+        result = self.game.update(4.4)
+        self.assertTrue(result.untracked)
         self.assertEqual(self.game.hp, 100)
 
-    def test_impact_with_no_recent_preimpact_sample_is_cancelled(self):
+    def test_impact_with_no_recent_preimpact_sample_completes_without_scoring(self):
         self.windup()
-        self.at(4.05, True)
-        self.assertEqual((self.game.phase, self.game.hp), ("WAIT", 100))
+        self.assertEqual(self.at(4.05, True).outcome, "untracked")
+        self.assertEqual((self.game.phase, self.game.hp), ("RESULT", 100))
 
     def test_inference_timeout_does_not_assume_a_guard_or_hit(self):
         self.windup()
         self.at(3.95, False)
-        self.game.update(4.4)
-        self.assertEqual((self.game.phase, self.game.hits), ("WAIT", 0))
+        self.assertTrue(self.game.update(4.4).untracked)
+        self.assertEqual((self.game.phase, self.game.hits), ("RESULT", 0))
 
     def test_disabled_guard_training_has_no_incoming_damage(self):
         self.windup()

@@ -1,8 +1,26 @@
-"""공격 도착 순간의 방향 회피와 가드를 판정한다. 회피 중 가드는 무효다."""
+"""상대 공격을 고르고, 도착 순간의 회피 종류·방향과 가드를 판정한다."""
 
 from collections import deque
 from dataclasses import dataclass
 import math
+import random
+
+
+@dataclass(frozen=True)
+class OpponentAttack:
+    kind: str
+    side: str  # 상대의 실제 손. 상대 왼손은 내 화면 오른쪽.
+
+    @property
+    def needs_weave(self):
+        return self.kind in ("hook", "uppercut")
+
+
+OPPONENT_ATTACKS = (
+    OpponentAttack("jab", "left"), OpponentAttack("cross", "right"),
+    OpponentAttack("hook", "left"), OpponentAttack("hook", "right"),
+    OpponentAttack("uppercut", "left"), OpponentAttack("uppercut", "right"),
+)
 
 
 @dataclass(frozen=True)
@@ -12,6 +30,7 @@ class DefenseSample:
     guarding: bool
     evading: bool = False
     evade_side: str | None = None  # 플레이어 기준 방향. 위빙은 도착하려는 쪽.
+    weaving: bool = False
 
     @property
     def active(self):
@@ -28,7 +47,8 @@ def defense_sample(guard, dodge):
             side = "right" if dodge.weave_origin == "left" else "left"
         elif dodge.state in ("LEFT", "RIGHT"):
             side = dodge.state.lower()
-    return DefenseSample(guard.timestamp, tracked, tracked and guard.active, evading, side)
+    return DefenseSample(guard.timestamp, tracked, tracked and guard.active, evading, side,
+                         evading and dodge.weaving)
 
 
 @dataclass(frozen=True)
@@ -42,19 +62,24 @@ class DefenseResult:
     evade_side: str | None = None
     required_side: str | None = None
     wrong_direction: bool = False
+    wrong_evasion: bool = False
+    weaving: bool = False
+    untracked: bool = False
 
     @property
     def outcome(self):
-        return "dodged" if self.evaded else "blocked" if self.blocked else "hit"
+        return "untracked" if self.untracked else "dodged" if self.evaded else "blocked" if self.blocked else "hit"
 
 
 class DefensePractice:
     cooldown = 2.0
     windup = 1.0
+    weave_windup = 1.25
     history_age = .20
     result_wait = .35
+    result_seconds = .8
 
-    def __init__(self):
+    def __init__(self, attack_order=None):
         self.enabled = True
         self.armed = False
         self.started_at = None
@@ -65,15 +90,35 @@ class DefensePractice:
         self.next_at = self.impact_at = self.result_until = None
         self.samples = deque(maxlen=180)
         self.last_result = None
+        self.attack_order = tuple(attack_order) if attack_order else None
+        self.upcoming = deque(self.attack_order or OPPONENT_ATTACKS[:2])
+        self.current_attack = self.upcoming[0]
+
+    def _choose_attack(self):
+        if not self.upcoming:
+            cycle = list(self.attack_order or OPPONENT_ATTACKS)
+            if self.attack_order is None:
+                random.shuffle(cycle)
+                if cycle[0] == self.current_attack:
+                    cycle[0], cycle[1] = cycle[1], cycle[0]
+            self.upcoming.extend(cycle)
+        self.current_attack = self.upcoming.popleft()
 
     @property
     def attack_kind(self):
-        return "jab" if self.attack % 2 else "cross"
+        return self.current_attack.kind
 
     @property
     def attack_side(self):
-        # 상대 복서는 정통 자세. 플레이어의 사우스포 입력 매핑과 별개다.
-        return "left" if self.attack_kind == "jab" else "right"
+        return self.current_attack.side
+
+    @property
+    def needs_weave(self):
+        return self.current_attack.needs_weave
+
+    @property
+    def attack_windup(self):
+        return self.weave_windup if self.needs_weave else self.windup
 
     @property
     def required_evade_side(self):
@@ -86,17 +131,30 @@ class DefensePractice:
         if self.samples and sample.timestamp <= self.samples[-1].timestamp:
             return
         self.samples.append(sample)
-        # 추적이 끊긴 구간을 가드 유지로 이어 붙이지 않는다.
-        if not sample.tracked:
-            self.cancel()
+        # 추적 누락도 이력에 남긴다. 이미 시작한 상대 공격은 취소하지 않는다.
 
-    def cancel(self):
+    def cancel(self, *, force=False):
+        """예고한 공격은 경기 종료·명시적 중단 때만 취소할 수 있다."""
+        if self.phase == "WINDUP" and not force:
+            return False
         self.phase = "WAIT" if self.hp > 0 else "OVER"
         self.next_at = self.impact_at = self.result_until = None
+        return True
+
+    def reset_tracking(self):
+        """재보정 전 방어 이력만 비운다. 공격·결과 표시의 시계는 유지한다."""
+        self.samples.clear()
+        if self.phase == "WAIT":
+            self.next_at = None
+
+    def finish(self):
+        """상대 KO로 경기가 끝나면 예약된 공격과 이후 공격을 중단한다."""
+        self.armed = False
+        self.cancel(force=True)
 
     def toggle(self):
         self.enabled = not self.enabled
-        self.cancel()
+        self.cancel(force=True)
 
     def start(self, now):
         if not self.armed and self.hp > 0:
@@ -108,35 +166,50 @@ class DefensePractice:
         if not math.isfinite(now):
             raise ValueError("timestamp must be finite")
         latest = self.samples[-1] if self.samples else None
-        if not self.enabled or latest is None or not latest.tracked or now - latest.timestamp > .5:
-            self.cancel()
+        if not self.enabled:
+            self.cancel(force=True)
             return None
         if self.hp <= 0:
             self.phase = "OVER"
             return None
         if not self.armed:
             return None
+        if self.phase == "RESULT":
+            if now >= self.result_until:
+                self.cancel()
+            return None
         if self.phase == "WAIT":
+            if latest is None or not latest.tracked or now - latest.timestamp > .5:
+                self.next_at = None
+                return None
             if self.next_at is None:
                 self.next_at = now + self.cooldown
             elif now >= self.next_at:
-                self.phase, self.impact_at = "WINDUP", now + self.windup
+                self._choose_attack()
+                self.phase, self.impact_at = "WINDUP", now + self.attack_windup
                 self.attack += 1
         elif self.phase == "WINDUP" and now >= self.impact_at:
             # 공격 시점 뒤의 프레임은 처리 완료를 확인하는 용도다.
             # 가드·회피 모두 공격 시점까지 촬영된 마지막 프레임만 사용한다.
-            if latest.timestamp < self.impact_at:
-                if now - self.impact_at > self.result_wait:
-                    self.cancel()
-                return None
-            sample = next((s for s in reversed(self.samples) if s.timestamp <= self.impact_at), None)
-            if sample is None or not sample.tracked or self.impact_at - sample.timestamp > self.history_age:
-                self.cancel()
-                return None
+            if latest is None or latest.timestamp < self.impact_at:
+                if now - self.impact_at <= self.result_wait:
+                    return None
+                sample = None
+            else:
+                sample = next((s for s in reversed(self.samples) if s.timestamp <= self.impact_at), None)
+            if (sample is None or not sample.tracked or self.impact_at - sample.timestamp > self.history_age
+                    or now - latest.timestamp > .5):
+                # 방어를 알 수 없어도 뻗기·회수는 끝까지 보여준다. 피해나 회피 성공은 추정하지 않는다.
+                self.last_result = DefenseResult(self.attack, self.impact_at, False, 0, self.hp,
+                                                 required_side=self.required_evade_side, untracked=True)
+                self.phase, self.result_until = "RESULT", now + self.result_seconds
+                return self.last_result
             attempting = bool(getattr(sample, "evading", False))
             side = getattr(sample, "evade_side", None)
-            evaded = attempting and side == self.required_evade_side
-            wrong_direction = attempting and not evaded
+            weaving = attempting and getattr(sample, "weaving", False)
+            wrong_direction = attempting and side != self.required_evade_side
+            wrong_evasion = attempting and self.needs_weave and not weaving
+            evaded = attempting and not wrong_direction and not wrong_evasion
             # 회피 중 가드는 무효다. 잘못된 방향이면 가드와 겹쳐도 피격된다.
             blocked = sample.active and not attempting
             damage = 0 if evaded or blocked else 10
@@ -146,10 +219,8 @@ class DefensePractice:
             self.hits += int(damage > 0)
             self.last_result = DefenseResult(self.attack, self.impact_at, blocked, damage, self.hp,
                                              evaded, side if attempting else None,
-                                             self.required_evade_side, wrong_direction)
+                                             self.required_evade_side, wrong_direction, wrong_evasion, weaving)
             self.phase = "RESULT" if self.hp else "OVER"
-            self.result_until = now + .8
+            self.result_until = now + self.result_seconds
             return self.last_result
-        elif self.phase == "RESULT" and now >= self.result_until:
-            self.cancel()
         return None

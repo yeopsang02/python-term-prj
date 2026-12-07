@@ -96,7 +96,7 @@ class WorkerTests(unittest.TestCase):
         first = PunchEvent("right", "extended", 1, 1)
         second = PunchEvent("right", "returned", 2, 1)
 
-        def update(now, observations):
+        def update(now, observations, *, suppress_attack=False):
             if worker.frames == 1:
                 worker.stop_event.set()
                 return (second,)
@@ -120,6 +120,7 @@ class WorkerTests(unittest.TestCase):
             except queue.Empty:
                 break
         self.assertEqual(messages[0], ("reset", None))
+        self.assertEqual([kind for kind, _ in messages], ["reset", "defense", "punch", "defense", "punch"])
         punches = [delivery for kind, delivery in messages if kind == "punch"]
         self.assertEqual([delivery.event for delivery in punches], [first, second])
         self.assertTrue(all(delivery.recognized_at >= delivery.event.timestamp for delivery in punches))
@@ -127,6 +128,48 @@ class WorkerTests(unittest.TestCase):
         self.assertEqual(len(samples), 2)
         self.assertLess(samples[0].timestamp, samples[1].timestamp)
         self.assertEqual(samples[-1], worker.snapshot()[0].defense)
+
+
+class OverlayHistoryTests(unittest.TestCase):
+    def test_missing_hand_follows_visible_wrist_and_expires_from_last_detection(self):
+        def point(x, visibility=1.0):
+            return Item(x=x, y=.5, visibility=visibility, presence=1.0)
+
+        history = experiment.OverlayHistory()
+        pose = [point(.5) for _ in range(33)]
+        pose[13], pose[15], pose[16] = point(.6), point(.7), point(.3)
+        left = Item(landmarks=(point(.72),))
+        right = Item(landmarks=(point(.32),))
+        history.update(1.0, pose, {"left": left, "right": right})
+
+        pose[13], pose[15] = point(.9, visibility=.1), point(.8)
+        bridge = history.update(1.06, pose, {"right": right})
+        self.assertEqual(bridge.joints, {13: (1.0, (.6, .5))})
+        self.assertEqual(set(bridge.hands), {"left"})
+        seen_at, points = bridge.hands["left"]
+        self.assertEqual(seen_at, 1.0)
+        self.assertAlmostEqual(points[0][0], .82)
+
+        clear = history.update(1.19, pose, {"left": left})
+        self.assertEqual(clear.joints, {})
+        self.assertEqual(set(clear.hands), {"right"})
+        gone = history.update(1.38, (), {})
+        self.assertEqual(gone.joints, {})
+        self.assertEqual(gone.hands, {})
+
+    def test_render_expires_held_points_even_when_no_new_camera_frame_arrives(self):
+        held = experiment.HeldOverlay({13: (1.0, (.6, .5))}, {"left": (1.0, ((.72, .5),))})
+        frame = Item(pose=(), hands={}, held_overlay=held)
+        with patch.object(experiment.time, "perf_counter", side_effect=[1.10, 1.19]):
+            with patch.object(experiment.base, "draw_skeleton") as skeleton, patch.object(experiment, "draw_hand") as hand:
+                experiment.draw_tracking_overlay(None, frame, None, True)
+                skeleton.assert_called_once_with(None, (), None, True, held={13: (.6, .5)})
+                hand.assert_called_once_with(None, ((.72, .5),), None, True, experiment.base.MUTED)
+                skeleton.reset_mock()
+                hand.reset_mock()
+                experiment.draw_tracking_overlay(None, frame, None, True)
+                skeleton.assert_called_once_with(None, (), None, True, held={})
+                hand.assert_not_called()
 
 
 if __name__ == "__main__":

@@ -6,6 +6,7 @@ import math
 import unittest
 
 from punch_features import angle_at, associate_hands, extract_observations
+from special_move import left_v_sign
 
 
 def point(x=0.5, y=0.5, z=0.0, visibility=0.99):
@@ -33,6 +34,22 @@ def gesture_fixture(hands, scores):
 
 
 class FeatureTests(unittest.TestCase):
+    def test_victory_uses_anatomical_left_hand_with_reordered_results_and_mirroring(self):
+        for mirrored in (False, True):
+            for left_first in (False, True):
+                with self.subTest(mirrored=mirrored, left_first=left_first):
+                    pose, _ = pose_fixture()
+                    order = ("left", "right") if left_first else ("right", "left")
+                    wrists = {"left": pose[15], "right": pose[16]}
+                    hands = [hand_at(wrists[side].x, wrists[side].y) for side in order]
+                    result = Item(hand_landmarks=hands, gestures=[
+                        [Item(category_name="Victory" if side == "left" else "Closed_Fist", score=.9)]
+                        for side in order])
+                    if mirrored:
+                        for landmark in pose + [p for hand in hands for p in hand]:
+                            landmark.x = 1 - landmark.x
+                    self.assertTrue(left_v_sign(associate_hands(pose, result, 640, 480)))
+
     def transformed_motion(self, transform):
         _, pose = pose_fixture()
         gesture = gesture_fixture([hand_at(.75, .3)], [.95])

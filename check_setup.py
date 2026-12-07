@@ -231,20 +231,26 @@ def wrapped_text(screen, font, message, x, y, width, color=TEXT):
     return y + font.get_linesize()
 
 
-def draw_skeleton(screen, landmarks, rect, mirror):
+def draw_skeleton(screen, landmarks, rect, mirror, *, held=None):
+    held = held or {}
     points = {}
     for index in JOINTS:
-        joint = landmarks[index]
-        if joint_visible(joint):
-            x = 1 - joint.x if mirror else joint.x
-            points[index] = (rect.x + int(x * (rect.width - 1)), rect.y + int(joint.y * (rect.height - 1)))
+        if index < len(landmarks) and joint_visible(landmarks[index]):
+            x, y = landmarks[index].x, landmarks[index].y
+        elif index in held:
+            x, y = held[index]
+        else:
+            continue
+        x = 1 - x if mirror else x
+        points[index] = (rect.x + int(x * (rect.width - 1)), rect.y + int(y * (rect.height - 1)))
     for start, end in CONNECTIONS:
         if start in points and end in points:
-            pygame.draw.line(screen, GREEN, points[start], points[end], 3)
+            color = MUTED if start in held or end in held else GREEN
+            pygame.draw.line(screen, color, points[start], points[end], 3)
     for index, point in points.items():
         color = CYAN if index == 15 else PINK if index == 16 else GREEN
         pygame.draw.circle(screen, BG, point, 8)
-        pygame.draw.circle(screen, color, point, 5)
+        pygame.draw.circle(screen, MUTED if index in held else color, point, 5)
 
 
 def run_preview(args, content: bytes) -> int:

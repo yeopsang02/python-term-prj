@@ -8,6 +8,7 @@ from punch_motion import PunchMotion
 
 
 PUNCH_KINDS = ("straight", "hook", "uppercut")
+ACTIVE_PUNCH_STATES = ("EXTENDING", "EXTENDED", "RETURNING")
 
 
 def punch_name(side, kind="straight"):
@@ -122,6 +123,7 @@ class ArmPunchDetector:
         self.curve_peak_score = 0.0
         self.curve_peak_distance = 0.0
         self.guard_anchor_pending = False
+        self.last_dodge_at = None
         self.techniques = {kind: 0 for kind in PUNCH_KINDS}
 
     def snapshot(self):
@@ -300,12 +302,19 @@ class ArmPunchDetector:
     def _score(self, observation):
         return self._reference_scores(observation)[0]
 
-    def update(self, now: float, observation: ArmObservation | None):
+    def update(self, now: float, observation: ArmObservation | None, *, suppress_attack=False, other_arm_active=False):
         if not math.isfinite(now):
             raise ValueError("timestamp must be finite")
         if self.last_call is not None and now <= self.last_call:
             return ()  # 같은 영상 프레임을 UI가 다시 읽어도 처리하지 않는다.
         self.last_call = now
+        if suppress_attack:
+            self.last_dodge_at = now
+        suppress_attack = suppress_attack or other_arm_active
+        if suppress_attack:
+            self.motion.clear()
+            if self.state == "EXTENDING":
+                self._cancel("회피 중 새 공격 취소")
         if self.state == "PREPARING_EXTENSION":
             self.observation = observation if observation is not None and observation.valid() else None
             if now < self.reference_due:
@@ -320,7 +329,7 @@ class ArmPunchDetector:
         motion_valid = observation is not None and observation.valid(allow_preparation) and observation.has_motion
         if observation is not None and observation.open_hand:
             self.motion.clear()
-        elif motion_valid:
+        elif motion_valid and not suppress_attack:
             self.motion.observe(now, observation)
         curve_fist = (observation is not None and not observation.open_hand and self.last_fist is not None
                       and now - self.last_fist <= self.config.motion_window + .10)
@@ -329,9 +338,10 @@ class ArmPunchDetector:
                 self.observation, self.last_valid = observation, now
                 near_guard = (abs(observation.wrist_x - self.baseline.wrist_x) <= .30
                               and abs(observation.wrist_y - self.baseline.wrist_y) <= .30)
-                return self._update_curve_return(now, observation, 0, near_guard, curve_fist, depth_available=False)
-            if self.state in ("READY", "EXTENDING"):
-                decision = self.motion.decide(now, observation, self.baseline, 0, curve_fist, self.extension_reference)
+                return self._update_curve_return(now, observation, 0, near_guard, curve_fist,
+                                                 depth_available=False, suppress_attack=suppress_attack)
+            if not suppress_attack and self.state in ("READY", "EXTENDING"):
+                decision = self.motion.decide(now, observation, self.baseline, curve_fist, self.extension_reference)
                 if decision.kind:
                     self.observation, self.last_valid = observation, now
                     return self._accept_curve(now, observation, 0, decision.kind)
@@ -382,9 +392,11 @@ class ArmPunchDetector:
             return ()
 
         if self.state == "WAIT_GUARD":
-            if at_guard and fist_recent:
+            if at_guard and fist_recent and (not suppress_attack or not self.guard_anchor_pending):
                 self.guard_since = now if self.guard_since is None else self.guard_since
-                if now - self.guard_since >= self.config.rearm_seconds:
+                after_dodge = (not self.guard_anchor_pending and self.last_dodge_at is not None
+                               and now - self.last_dodge_at <= self.config.tracking_gap_seconds)
+                if after_dodge or now - self.guard_since >= self.config.rearm_seconds:
                     self.state = "READY"
                     if self.guard_anchor_pending and observation.has_motion:
                         # 끝 자세 보정 후 실제로 돌아온 가드를 곡선의 출발점으로 쓴다.
@@ -393,16 +405,23 @@ class ArmPunchDetector:
                                                 wrist_y=observation.wrist_y)
                     self.guard_anchor_pending = False
                     self.motion.clear()
-                    self.motion.observe(now, observation)
+                    if not suppress_attack:
+                        self.motion.observe(now, observation)
             else:
                 self.guard_since = None
             return ()
 
         if self.kind != "straight" and self.state in ("EXTENDED", "RETURNING"):
-            return self._update_curve_return(now, observation, score, at_guard, fist_recent)
+            return self._update_curve_return(now, observation, score, at_guard, fist_recent,
+                                             suppress_attack=suppress_attack)
+
+        if suppress_attack and self.state == "READY":
+            if not at_guard:
+                self.state, self.guard_since, self.progress = "WAIT_GUARD", None, 0.0
+            return ()
 
         curve_fist = not observation.open_hand and self.last_fist is not None and now - self.last_fist <= self.config.motion_window + .10
-        decision = self.motion.decide(now, observation, self.baseline, score, curve_fist, self.extension_reference)
+        decision = self.motion.decide(now, observation, self.baseline, curve_fist, self.extension_reference)
         if self.state in ("READY", "EXTENDING") and decision.kind:
             return self._accept_curve(now, observation, score, decision.kind)
 
@@ -450,7 +469,8 @@ class ArmPunchDetector:
                     self.started = self.return_since = None
                     self.guard_since = now
                     self.motion.clear()
-                    self.motion.observe(now, observation)
+                    if not suppress_attack:
+                        self.motion.observe(now, observation)
                     return (PunchEvent(self.side, "returned", now, self.cycle),)
             else:
                 self.return_since = None
@@ -471,7 +491,8 @@ class ArmPunchDetector:
         self.last_event = "훅 인식" if kind == "hook" else "어퍼컷 인식"
         return (PunchEvent(self.side, "extended", now, self.cycle, kind),)
 
-    def _update_curve_return(self, now, observation, score, at_guard, fist_recent, depth_available=True):
+    def _update_curve_return(self, now, observation, score, at_guard, fist_recent, depth_available=True,
+                             suppress_attack=False):
         if self.started is not None and now - self.started > self.config.max_cycle_seconds:
             self._cancel("동작 시간 초과")
             return ()
@@ -495,7 +516,8 @@ class ArmPunchDetector:
                 self.started = self.return_since = None
                 self.guard_since, self.progress = now, 0.0
                 self.motion.clear()
-                self.motion.observe(now, observation)
+                if not suppress_attack:
+                    self.motion.observe(now, observation)
                 return (PunchEvent(self.side, "returned", now, self.cycle, self.kind),)
         else:
             self.return_since = None
@@ -506,9 +528,33 @@ class BilateralPunchDetector:
     def __init__(self, config: PunchConfig | None = None):
         self.arms = {side: ArmPunchDetector(side, config) for side in ("left", "right")}
 
-    def update(self, now, observations):
-        return tuple(event for side, detector in self.arms.items()
-                     for event in detector.update(now, observations.get(side)))
+    def _priority(self, side, observation):
+        arm = self.arms[side]
+        if arm.state != "READY" or observation is None or not observation.valid(allow_preparation=True):
+            return -1.0
+        reach = arm._score(observation)
+        wrist_travel = 0.0
+        if observation.has_motion and arm.baseline.has_motion:
+            wrist_travel = math.hypot(observation.wrist_x - arm.baseline.wrist_x,
+                                     observation.wrist_y - arm.baseline.wrist_y)
+        return max(reach, wrist_travel)
+
+    def update(self, now, observations, *, suppress_attack=False):
+        active = next((side for side, arm in self.arms.items() if arm.state in ACTIVE_PUNCH_STATES), None)
+        if active is None:
+            # 같은 프레임에서는 보정된 가드에서 더 많이 움직인 손을 우선한다.
+            # 점수가 정확히 같으면 사우스포의 앞손인 오른손부터 본다.
+            order = sorted(("right", "left"), key=lambda side: self._priority(side, observations.get(side)), reverse=True)
+        else:
+            order = (active, "right" if active == "left" else "left")
+
+        events = []
+        occupied = False
+        for side in order:
+            arm = self.arms[side]
+            events.extend(arm.update(now, observations.get(side), suppress_attack=suppress_attack, other_arm_active=occupied))
+            occupied = arm.state in ACTIVE_PUNCH_STATES
+        return tuple(events)
 
     def snapshot(self):
         return {side: detector.snapshot() for side, detector in self.arms.items()}

@@ -16,9 +16,11 @@ class PunchDelivery:
 class PunchDispatch:
     hit: bool
     reason: str
+    damage: int = 0
+    counter: bool = False
 
 
-def dispatch_punch(session, delivery, now, started_at, hp, max_queue_age=.75):
+def dispatch_punch(session, delivery, now, started_at, hp, max_queue_age=.75, *, opponent_evading=False):
     event = delivery.event
     if not all(math.isfinite(v) for v in (event.timestamp, delivery.recognized_at, now)):
         return PunchDispatch(False, "invalid_time")
@@ -35,9 +37,16 @@ def dispatch_punch(session, delivery, now, started_at, hp, max_queue_age=.75):
         return PunchDispatch(False, "invalid_side")
     if event.kind not in PUNCH_KINDS:
         return PunchDispatch(False, "invalid_kind")
+    if event.phase == "extended" and session.opponent_defeated:
+        return PunchDispatch(False, "opponent_ko")
+    previous_hp = session.opponent_hp
     returns_before = session.returns[event.side]
-    if session.consume(event):
-        return PunchDispatch(True, "hit")
+    counters_before, evades_before = session.counter_hits, session.opponent_evades
+    if session.consume(event, opponent_evading=opponent_evading):
+        return PunchDispatch(True, "hit", previous_hp - session.opponent_hp,
+                             session.counter_hits > counters_before)
+    if session.opponent_evades > evades_before:
+        return PunchDispatch(False, "opponent_evaded")
     if session.returns[event.side] > returns_before:
         return PunchDispatch(False, "returned")
     return PunchDispatch(False, "duplicate_or_unmatched")

@@ -19,9 +19,15 @@ class GuardStatus:
 
 
 def guard_status(now, pose, hands, observations, width, height):
-    if len(pose) < 25 or not all(pose_point_valid(pose[i]) for i in (0, 11, 12)):
+    if len(pose) < 25 or not all(pose_point_valid(pose[i]) for i in (11, 12)):
         return GuardStatus(now, False)
-    face_x, face_y = pose[0].x * width, pose[0].y * height
+    if pose_point_valid(pose[0]):
+        face_x, face_y = pose[0].x * width, pose[0].y * height
+    elif all(pose_point_valid(pose[i]) for i in (7, 8)):
+        face_x = (pose[7].x + pose[8].x) * width / 2
+        face_y = (pose[7].y + pose[8].y) * height / 2
+    else:
+        return GuardStatus(now, False)
     scale = math.hypot((pose[11].x - pose[12].x) * width, (pose[11].y - pose[12].y) * height)
     if scale < 20:
         return GuardStatus(now, False)

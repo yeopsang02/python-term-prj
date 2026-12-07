@@ -81,29 +81,32 @@ class SameFrameStateTests(unittest.TestCase):
             self.assertFalse(sample.tracked)
             self.assertFalse(sample.evading)
 
-    def test_real_position_detector_evades_while_head_is_at_side(self):
-        detector, game, completed, result = DodgeDetector(), DefensePractice(), [], None
-        impact = 1 + game.cooldown + game.windup
-        for index in range(111):
-            now = index * .05
-            low = impact - .45 <= now <= impact + .2
-            completed.extend(detector.update(now, HeadObservation(252 if low else 320, 200, y=200)))
-            game.observe(defense_sample(GuardStatus(now, True), detector.snapshot()))
-            if index == 20:
-                game.start(now)
-            if index >= 20:
-                current = game.update(now)
-                if current:
-                    result = current
-                    self.assertEqual([e.side for e in completed], ["right"])
-        self.assertIsNotNone(result)
-        self.assertEqual(result.outcome, "dodged")
+    def test_real_position_detector_distinguishes_lowering_from_upright_side_motion(self):
+        for lower, guard, expected in ((True, False, "dodged"), (False, False, "hit"), (False, True, "blocked")):
+            with self.subTest(lower=lower, guard=guard):
+                detector, game, entries, results = DodgeDetector(), DefensePractice(), [], []
+                impact = 1 + game.cooldown + game.windup
+                for index in range(111):
+                    now = index * .05
+                    at_side = impact - .45 <= now <= impact + .2
+                    entries.extend(detector.update(now, HeadObservation(252 if at_side else 320, 200,
+                                                                       y=244 if at_side and lower else 200,
+                                                                       frame_height=480)))
+                    game.observe(defense_sample(GuardStatus(now, True, guard, guard), detector.snapshot()))
+                    if index == 20:
+                        game.start(now)
+                    current = game.update(now)
+                    if current:
+                        results.append(current.outcome)
+                self.assertEqual([e.side for e in entries], ["right"] if lower else [])
+                self.assertEqual(results, [expected])
 
     def test_holding_one_edge_only_avoids_matching_screen_side_attacks(self):
         detector, game, results, entries = DodgeDetector(), DefensePractice(), [], []
         for index in range(221):
             now = index * .05
-            entries.extend(detector.update(now, HeadObservation(388 if now >= 1 else 320, 200, y=200)))
+            entries.extend(detector.update(now, HeadObservation(388 if now >= 1 else 320, 200,
+                                                               y=244 if now >= 1 else 200)))
             game.observe(defense_sample(GuardStatus(now, True), detector.snapshot()))
             if index == 20:
                 game.start(now)

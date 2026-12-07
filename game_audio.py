@@ -1,12 +1,42 @@
 """경기 상태에 따라 스트리밍 배경음악을 재생한다. 펀치 효과음과 채널을 분리한다."""
 
 from pathlib import Path
+from array import array
+import math
+import random
 import sys
 
 import pygame
 
 
 MUSIC_PATH = Path(__file__).resolve().parent / "assets" / "audio" / "kulakovka-boxing-283968.mp3"
+
+
+def make_special_sounds(disabled=False):
+    """외부 음원 없이 상승음과 저음·타격 잡음을 합성한다."""
+    if disabled or not pygame.mixer.get_init():
+        return None, None
+    try:
+        rate, _, channels = pygame.mixer.get_init()
+        rng = random.Random(31)
+        sounds = []
+        for charge, duration in ((True, .65), (False, .36)):
+            samples = array("h")
+            for index in range(round(rate * duration)):
+                t = index / rate
+                if charge:
+                    wave = math.sin(math.tau * (130 * t + 460 * t * t))
+                    value = 7000 * math.sin(math.pi * t / duration) * (wave + .20 * rng.uniform(-1, 1))
+                else:
+                    low = math.sin(math.tau * (88 * t - 52 * t * t)) * math.exp(-12 * t)
+                    crack = rng.uniform(-1, 1) * math.exp(-38 * t)
+                    value = 15500 * (.72 * low + .6 * crack)
+                sample = max(-32767, min(32767, round(value)))
+                samples.extend([sample] * channels)
+            sounds.append(pygame.mixer.Sound(buffer=samples))
+        return tuple(sounds)
+    except pygame.error:
+        return None, None
 
 
 class BackgroundMusic:

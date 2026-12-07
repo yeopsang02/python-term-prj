@@ -61,6 +61,42 @@ class PunchSequenceTests(unittest.TestCase):
             self.cycle(side)
         self.assertEqual([arm.completed for arm in self.detector.arms.values()], [2, 2])
 
+    def test_simultaneous_jab_and_cross_only_send_one_hit(self):
+        self.feed(OUT, OUT, 2)
+        self.feed(FULL, FULL, 4)
+        self.assertEqual([(e.side, e.phase) for e in self.events], [("right", "extended")])
+        self.assertEqual(self.detector.arms["left"].extended, 0)
+
+    def test_the_stronger_arm_wins_when_both_leave_guard_on_the_same_frame(self):
+        self.feed(FULL, OUT)
+        self.feed(FULL, FULL, 4)
+        self.assertEqual([(e.side, e.phase) for e in self.events], [("left", "extended")])
+
+    def test_blocked_punch_is_not_replayed_after_the_other_hand_returns(self):
+        self.feed(GUARD, FULL, 3)
+        self.feed(FULL, FULL, 4)
+        self.feed(FULL, GUARD, 8)
+        self.assertEqual([(e.side, e.phase) for e in self.events], [("right", "extended"), ("right", "returned")])
+        self.feed(GUARD, GUARD, 8)
+        self.cycle("left")
+        self.assertEqual([(e.side, e.phase) for e in self.events[-2:]], [("left", "extended"), ("left", "returned")])
+
+    def test_opposite_hand_can_attack_on_the_frame_that_finishes_recovery(self):
+        self.feed(GUARD, FULL, 3)
+        self.feed(GUARD, GUARD)
+        self.now += .005  # 다음 프레임에서 가드 확인 시간 0.05초를 넘긴다.
+        self.feed(FULL, GUARD)
+        returned, counter = self.events[-2:]
+        self.assertEqual((returned.side, returned.phase), ("right", "returned"))
+        self.assertEqual((counter.side, counter.phase), ("left", "extended"))
+        self.assertEqual(counter.timestamp, returned.timestamp)
+
+    def test_tracking_loss_on_the_active_hand_does_not_lock_the_other_hand(self):
+        self.feed(FULL, frames=3)
+        self.feed(None, GUARD, 9)
+        self.feed(None, FULL, 3)
+        self.assertEqual([(e.side, e.phase) for e in self.events], [("left", "extended"), ("right", "extended")])
+
     def test_static_guard_is_not_a_punch(self):
         self.feed(GUARD, GUARD, 100)
         self.assertEqual(self.events, [])

@@ -1,4 +1,4 @@
-"""머리 위치에 따른 중앙·좌우 회피 구간과 중복 방지·추적 누락을 검사한다."""
+"""머리 위치에 따른 더킹 구간과 중복 방지·추적 누락을 검사한다."""
 
 from dataclasses import replace
 from types import SimpleNamespace as Item
@@ -19,7 +19,8 @@ class DodgeTests(unittest.TestCase):
     def feed(self, x, y=0, frames=1, **overrides):
         for _ in range(frames):
             self.now += .05
-            observation = None if x is None else replace(HeadObservation(320 + x * 200, 200, y=200 + y * 200), **overrides)
+            observation = None if x is None else replace(
+                HeadObservation(320 + x * 200, 200, y=200 + y * 200, frame_height=480), **overrides)
             self.events.extend(self.detector.update(self.now, observation))
 
     def test_widened_center_accepts_nineteen_percent_motion(self):
@@ -28,13 +29,16 @@ class DodgeTests(unittest.TestCase):
         self.assertFalse(self.detector.snapshot().active)
         self.assertEqual(self.events, [])
 
-    def test_left_edge_evades_without_lowering_or_rising(self):
-        self.feed(.32, 0, 8)
+    def test_left_edge_requires_lowering_even_below_the_top_third(self):
+        self.feed(.32, frames=8)
+        self.assertFalse(self.detector.snapshot().active)
+        self.assertEqual(self.events, [])
+        self.feed(.32, .22, 8)
         self.assertTrue(self.detector.snapshot().active)
-        self.assertEqual([(e.kind, e.side) for e in self.events], [("side", "left")])
+        self.assertEqual([(e.kind, e.side) for e in self.events], [("duck", "left")])
 
     def test_right_edge_evades_without_a_u_shaped_path(self):
-        self.feed(-.32, 0, 8)
+        self.feed(-.32, .22, 8)
         self.assertTrue(self.detector.snapshot().active)
         self.assertEqual(self.detector.counts, {"left": 0, "right": 1})
 
@@ -42,65 +46,95 @@ class DodgeTests(unittest.TestCase):
         self.feed(0, .6, 8)
         self.assertFalse(self.detector.snapshot().active)
 
-    def test_vertical_position_does_not_disable_side_evasion(self):
-        self.feed(.32, -.3, 8)
+    def test_attack_lock_covers_dodge_preparation_and_one_missing_head_frame(self):
+        self.feed(.16, .10)
+        self.assertFalse(self.detector.snapshot().active)
+        self.assertTrue(self.detector.snapshot().attack_blocked)
+        self.feed(None)
+        self.assertTrue(self.detector.snapshot().attack_blocked)
+        self.feed(None, frames=4)
+        self.assertFalse(self.detector.snapshot().attack_blocked)
+        self.feed(.33, .22, frames=8)
+        self.assertTrue(self.detector.snapshot().active and self.detector.snapshot().attack_blocked)
+        self.feed(.33, 0)
+        self.assertFalse(self.detector.snapshot().attack_blocked)
+
+    def test_rising_out_of_the_lower_zone_ends_the_duck_immediately(self):
+        self.feed(.32, .22, 8)
         self.assertTrue(self.detector.snapshot().active)
-        self.feed(.32, .6, 8)
-        self.assertTrue(self.detector.snapshot().active)
-        self.assertEqual(len(self.events), 1)
+        self.feed(.32, .08)
+        self.assertFalse(self.detector.snapshot().active)
+        self.feed(.32, frames=8)
+        self.feed(.32, .22, 8)
+        self.assertEqual(len(self.events), 2)
+
+    def test_upper_third_is_excluded_even_when_the_head_drops_from_a_high_guard(self):
+        for side in (-1, 1):
+            with self.subTest(side=side):
+                detector, now = DodgeDetector(), 0.0
+                for index in range(20):
+                    now = index * .05
+                    detector.update(now, HeadObservation(320, 200, y=100, frame_height=480))
+                self.assertEqual(detector.snapshot().duck_line_y, 160)
+                for y, expected in ((155, False), (164, True)):
+                    for _ in range(8):
+                        now += .05
+                        detector.update(now, HeadObservation(320 + side * 68, 200, y=y, frame_height=480))
+                    self.assertEqual(detector.snapshot().active, expected)
 
     def test_holding_edge_longer_than_three_seconds_still_evades_once(self):
-        self.feed(.32, frames=90)
+        self.feed(.32, .22, frames=90)
         self.assertTrue(self.detector.snapshot().active)
         self.assertEqual(len(self.events), 1)
 
     def test_transition_band_is_not_evasion(self):
-        self.feed(.24, frames=8)
+        self.feed(.24, .22, frames=8)
         self.assertFalse(self.detector.snapshot().active)
         self.assertEqual(self.events, [])
 
     def test_return_to_expanded_center_rearms_same_side(self):
-        self.feed(.32, frames=8)
-        self.feed(.19, frames=8)
+        self.feed(.32, .22, frames=8)
+        self.feed(.19, .22, frames=8)
         self.assertFalse(self.detector.snapshot().active)
-        self.feed(.32, frames=8)
+        self.feed(.32, .22, frames=8)
         self.assertEqual(len(self.events), 2)
 
     def test_edge_boundary_jitter_does_not_repeat_entry_count(self):
-        self.feed(.32, frames=8)
-        self.feed(.23, frames=5)
-        self.feed(.32, frames=8)
+        self.feed(.32, .22, frames=8)
+        self.feed(.23, .22, frames=5)
+        self.feed(.32, .22, frames=8)
         self.assertEqual(len(self.events), 1)
 
     def test_fast_side_to_side_crossing_does_not_require_observed_center_hold(self):
-        self.feed(.32, frames=8)
-        self.feed(-.32, frames=8)
+        self.feed(.32, .22, frames=8)
+        self.feed(-.32, 0, frames=2)
+        self.feed(-.32, .22, frames=8)
         self.assertEqual([e.side for e in self.events], ["left", "right"])
 
     def test_missing_input_immediately_disables_evasion(self):
-        self.feed(.32, frames=8)
+        self.feed(.32, .22, frames=8)
         self.feed(None)
         self.assertFalse(self.detector.snapshot().active)
         self.assertFalse(self.detector.snapshot().tracked)
 
     def test_reacquired_same_edge_restores_position_without_duplicate_count(self):
-        self.feed(.32, frames=8)
+        self.feed(.32, .22, frames=8)
         self.feed(None, frames=10)
-        self.feed(.32, frames=8)
+        self.feed(.32, .22, frames=8)
         self.assertTrue(self.detector.snapshot().active)
         self.assertEqual(len(self.events), 1)
 
     def test_long_frame_gap_needs_fresh_side_confirmation(self):
-        self.feed(.32, frames=8)
+        self.feed(.32, .22, frames=8)
         self.now += 1
-        self.feed(.32)
+        self.feed(.32, .22)
         self.assertFalse(self.detector.snapshot().active)
-        self.feed(.32, frames=3)
+        self.feed(.32, .22, frames=3)
         self.assertTrue(self.detector.snapshot().active)
         self.assertEqual(len(self.events), 1)
 
     def test_single_frame_large_spike_is_not_confirmed(self):
-        self.feed(.9)
+        self.feed(.9, .5)
         self.feed(0, frames=10)
         self.assertEqual(self.events, [])
         self.assertFalse(self.detector.snapshot().active)
@@ -110,8 +144,8 @@ class DodgeTests(unittest.TestCase):
         self.assertEqual(self.events, [])
 
     def test_duplicate_timestamp_does_not_recount(self):
-        self.feed(.32, frames=8)
-        self.assertEqual(self.detector.update(self.now, HeadObservation(384, 200, y=200)), ())
+        self.feed(.32, .22, frames=8)
+        self.assertEqual(self.detector.update(self.now, HeadObservation(384, 200, y=244)), ())
         self.assertEqual(len(self.events), 1)
 
     def test_unstable_horizontal_start_does_not_calibrate(self):
@@ -132,7 +166,7 @@ class DodgeTests(unittest.TestCase):
             detector.update(index * .05, HeadObservation(320, 200, -1, 200))
         events = []
         for index in range(1, 8):
-            events.extend(detector.update(1 + index * .05, HeadObservation(250, 200, -1, 200)))
+            events.extend(detector.update(1 + index * .05, HeadObservation(250, 200, -1, 244)))
         self.assertEqual([e.side for e in events], ["left"])
 
 
@@ -154,8 +188,19 @@ class HeadFeatureTests(unittest.TestCase):
     def test_missing_head_or_shoulders_are_not_motion(self):
         self.assertIsNone(head_observation([], 640, 480))
         pose = self.pose()
-        pose[0].visibility = .1
+        for index in (0, 7, 8):
+            pose[index].visibility = .1
         self.assertIsNone(head_observation(pose, 640, 480))
+        pose = self.pose()
+        pose[11].visibility = .1
+        self.assertIsNone(head_observation(pose, 640, 480))
+
+    def test_visible_ears_keep_head_tracking_when_the_nose_is_hidden_during_weave(self):
+        pose = self.pose()
+        pose[0].visibility = .1
+        observation = head_observation(pose, 640, 480)
+        self.assertIsNotNone(observation)
+        self.assertAlmostEqual(observation.x, 320)
 
     def test_hidden_ears_fall_back_to_visible_nose(self):
         pose = self.pose()
@@ -212,13 +257,13 @@ class PracticeTests(unittest.TestCase):
         events = []
         for index in range(1, 31):
             events.extend(keyboard.update_dodge(10 + index * .02, .02, {"left": True}))
-        self.assertEqual(len(events), 1)
+        self.assertEqual(len(events), 0)
         for index in range(31, 61):
-            events.extend(keyboard.update_dodge(10 + index * .02, .02, {}))
+            events.extend(keyboard.update_dodge(10 + index * .02, .02, {"left": True, "down": True}))
         for index in range(61, 91):
-            events.extend(keyboard.update_dodge(10 + index * .02, .02, {"right": True}))
-        for index in range(91, 121):
             events.extend(keyboard.update_dodge(10 + index * .02, .02, {}))
+        for index in range(91, 121):
+            events.extend(keyboard.update_dodge(10 + index * .02, .02, {"right": True, "down": True}))
         self.assertEqual([e.side for e in events], ["left", "right"])
 
     def test_wrong_motion_kind_cannot_satisfy_matching_direction(self):

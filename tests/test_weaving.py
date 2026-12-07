@@ -1,4 +1,4 @@
-"""좌우 위치 회피와 위빙의 낮은 중앙 통과를 같은 판정기에 연결한다."""
+"""더킹과 위빙의 낮은 중앙 통과를 같은 판정기에 연결한다."""
 
 import unittest
 
@@ -121,9 +121,9 @@ class WeavingTests(unittest.TestCase):
         self.finish()
         self.assertEqual(self.weaves(), [])
 
-    def test_small_dip_keeps_side_evasion_but_does_not_bridge_center(self):
+    def test_small_dip_does_not_duck_or_bridge_center(self):
         self.feed(.34, .08, 5)
-        self.assertTrue(self.detector.snapshot().active)
+        self.assertFalse(self.detector.snapshot().active)
         self.feed(0, .08, 5)
         self.assertFalse(self.detector.snapshot().active)
 
@@ -143,11 +143,55 @@ class WeavingTests(unittest.TestCase):
                 self.finish()
                 self.assertEqual(len(self.weaves()), 1)
 
+    def test_a_held_duck_can_be_the_origin_in_either_direction(self):
+        for side, origin, destination in ((1, "left", "right"), (-1, "right", "left")):
+            with self.subTest(origin=origin):
+                self.setUp()
+                self.feed(side * .34, .22, 45)
+                status = self.detector.snapshot()
+                self.assertTrue(status.active)
+                self.assertFalse(status.weaving)
+                self.feed(side * .12, .22, 2)
+                self.feed(0, .22, 2)
+                sample = defense_sample(GuardStatus(self.now, True), self.detector.snapshot())
+                self.assertTrue(sample.weaving)
+                self.assertEqual(sample.evade_side, destination)
+                self.finish(-side)
+                self.assertEqual([(e.start_side, e.side) for e in self.weaves()], [(origin, destination)])
+
+    def test_two_frames_at_a_shorter_low_edge_are_enough_to_start(self):
+        for step in (.10, .05, 1 / 30):
+            with self.subTest(step=step):
+                self.setUp()
+                self.step = step
+                self.feed(.24, .22, 2)
+                self.assertFalse(self.detector.snapshot().active)
+                self.feed(.12, .22)
+                self.feed(0, .22)
+                self.assertTrue(self.detector.snapshot().weaving)
+                self.feed(-.24, .22, 3)
+                self.feed(-.24, 0, 6)
+                self.assertEqual([(e.start_side, e.side) for e in self.weaves()], [("left", "right")])
+
+    def test_one_false_edge_sample_cannot_start_a_weave_from_center(self):
+        self.feed(.34, .22)
+        self.feed(0, .22, 4)
+        self.assertFalse(self.detector.snapshot().active)
+        self.finish()
+        self.assertEqual(self.weaves(), [])
+
+    def test_a_quick_low_cross_can_skip_a_camera_frame_at_center(self):
+        self.feed(.34, .22, 5)
+        self.feed(-.34, .22, 3)
+        self.assertTrue(self.detector.snapshot().weaving)
+        self.feed(-.34, 0, 6)
+        self.assertEqual([(e.start_side, e.side) for e in self.weaves()], [("left", "right")])
+
 
 class KeyboardWeavingTests(unittest.TestCase):
-    def test_side_keys_with_crouch_cross_center_and_complete_weave(self):
+    def test_keyboard_duck_can_turn_into_a_full_weave(self):
         keyboard, now, events, low_center_seen = KeyboardInput(10), 10, [], False
-        for frames, held in ((15, {"left": True}), (12, {"left": True, "down": True}),
+        for frames, held in ((26, {"left": True, "down": True}),
                              (20, {"right": True, "down": True}), (15, {"right": True})):
             for _ in range(frames):
                 now += .02
